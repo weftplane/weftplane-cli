@@ -1,0 +1,3 @@
+TIME                  ACTOR            ACTION          RESOURCE                                      OUTCOME
+2026-11-22T10:00:00Z  vs               release.create  release/nsa/demo                              success
+2026-11-22T10:05:00Z  service_account  publish.commit  version/0190cccc-7777-7777-7777-000000000009  success

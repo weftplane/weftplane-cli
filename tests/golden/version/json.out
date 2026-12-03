@@ -1,0 +1,10 @@
+{
+  "version": "dev",
+  "commit": "none",
+  "contractVersion": "c10-v1",
+  "roots": {
+    "fulcio": "sha256:f989aa23def87c549404eadba767768d2a3c8d6d30a8b793f9f518a8eafd2cf5",
+    "rekor": "sha256:dce5ef715502ec9f3cdfd11f8cc384b31a6141023d3e7595e9908a81cb6241bd",
+    "trusted-root": "sha256:4364d7724c04cc912ce2a6c45ed2610e8d8d1c4dc857fb500292738d4d9c8d2c"
+  }
+}

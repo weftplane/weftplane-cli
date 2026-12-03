@@ -1,0 +1,5 @@
+token usage:
+RELEASE  MODEL  IN   OUT  SOURCE        EVENT TIME
+demo     gpt-5  10   2    usage_record  2026-11-20T12:00:00Z
+demo     gpt-5  20   4    span          2026-11-20T12:01:00Z
+demo     gpt-5  120  30   usage_record  2026-11-20T12:00:00Z

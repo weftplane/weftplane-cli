@@ -1,0 +1,1 @@
+{"type": "https://weftplane.io/problems/policy-pending", "title": "Policy pending", "status": 422, "detail": "admission decision pending — retry or inspect the decision", "ruleIds": ["scan-pending"], "requestId": "req-golden-1"}

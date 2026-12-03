@@ -1,0 +1,6 @@
+create   mcp release weather in nsa … accepted
+resolved mcp/weather@1.0.0 → sha256:dddddddddddd… (write-time)
+source   stdio npx -y
+transport streamable-http — endpoint appears once the operator reports status
+policy   allowed — decision 0190cccc-4444-7444-8444-00000000000b (pre-check; admission is authoritative)
+note: MCP releases have no revision history — update by re-deploying the source block; scale is agent-runtime-only

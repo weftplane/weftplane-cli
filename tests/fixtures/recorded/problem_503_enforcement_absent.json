@@ -1,0 +1,1 @@
+{"type": "https://weftplane.io/problems/policy-enforcement-absent", "title": "Policy enforcement absent", "status": 503, "detail": "Gate enforcement is unavailable; writes are refused (S1.1)", "requestId": "req-golden-1"}

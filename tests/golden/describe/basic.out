@@ -1,0 +1,15 @@
+name:       demo-b
+namespace:  nsa
+artifact:   registry.example/weftplane/agent/demo@sha256:222222222222… (version 1.0.0)
+adapter:    kagent · replicas 2
+revision:   2
+id:         0190bbbb-2222-7222-8222-000000000002 (decision/audit linkage)
+conditions:
+TYPE    STATUS  REASON   MESSAGE
+Ready   False   Waiting  adapter rollout pending
+Placed  True    Placed   placed on cluster kind-local
+events:
+TYPE     REASON        COUNT  LAST SEEN             MESSAGE
+Warning  BackoffLimit  3      2026-11-18T00:05:30Z  adapter rollout backing off
+Normal   Placed        1      2026-11-18T00:04:00Z  placed on cluster kind-local
+definition: demo-def · openai/gpt-4o-mini

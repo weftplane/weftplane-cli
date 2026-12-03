@@ -1,0 +1,4 @@
+note: weather is a published mcp artifact — MCP releases have no revision history (rollback = re-deploy the previous source block) and scale is agent-runtime-only
+error: Not Found [not-found]
+  release nsa/weather not found
+  requestId: req-golden-1

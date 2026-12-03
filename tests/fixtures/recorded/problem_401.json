@@ -1,0 +1,1 @@
+{"type": "https://weftplane.io/problems/unauthenticated", "title": "Unauthenticated", "status": 401, "detail": "provide credentials via wftctl login or WEFTPLANE_TOKEN"}

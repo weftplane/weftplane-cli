@@ -1,0 +1,2 @@
+rollback nsa/demo-b → sha256:0000000000000000000000000000000000000000000000000000000000000000 (version 0.8.0 from timeline)
+dry-run: no changes made

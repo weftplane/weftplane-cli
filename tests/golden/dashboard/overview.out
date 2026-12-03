@@ -1,0 +1,6 @@
+token usage:
+RELEASE  MODEL  IN   OUT  SOURCE        EVENT TIME
+demo     gpt-5  120  30   usage_record  2026-11-20T12:00:00Z
+cost:
+PROJECT  RELEASE              DAY         COST      RECORDS
+(all)    sha256:abc123def456  2026-11-20  4200 USD  3

@@ -1,0 +1,9 @@
+FIELD         VALUE
+name          agent/demo
+version       1.0.0
+digest        sha256:dd06117e781aa560fd59c14c83bd77f26e0b90e8b127466050a4335d8116bf79
+curation      reviewed
+policy-state  ok
+workspace     ws-a
+description   Demo agent for goldens
+referral      mcp/fetcher@2.0.0

@@ -1,0 +1,7 @@
+  * bundle built descriptor 209 B, 1 layers, 227 B total
+  * validating   shape ok, referrals resolved
+  * pushed       127.0.0.1:PORT/weftplane/agent/demo:v1.0.0 (staged)
+error: Policy denied [policy-denied]
+  publish blocked by workspace policy
+  ruleIds: signature-required, scan-critical-zero
+  requestId: req-golden-1

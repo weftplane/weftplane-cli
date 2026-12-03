@@ -1,0 +1,7 @@
+{
+  "state": "awaiting_approval",
+  "decisionId": "0190cccc-4444-7444-8444-00000000000b",
+  "ruleIds": [
+    "mcp.exposure.remote"
+  ]
+}

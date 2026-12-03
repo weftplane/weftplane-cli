@@ -1,0 +1,3 @@
+parked   awaiting approval — decision 0190cccc-4444-7444-8444-00000000000b
+rules    mcp.exposure.remote
+review   `wftctl approvals list`, then `wftctl approvals decide 0190cccc-4444-7444-8444-00000000000b --approve` (or --deny)

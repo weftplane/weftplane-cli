@@ -1,0 +1,35 @@
+{
+  "id": "0190cccc-3333-7333-8333-00000000000a",
+  "name": "weather",
+  "namespace": "nsa",
+  "workspace": "ws-a",
+  "project": "nsa",
+  "artifact": {
+    "type": "mcp",
+    "name": "weather",
+    "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "descriptorDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "descriptorRepository": "weftplane-oci.weftplane.svc.cluster.local/weftplane/mcp/weather",
+    "verification": {
+      "policyState": "allowed",
+      "decisionId": "0190cccc-4444-7444-8444-00000000000b"
+    }
+  },
+  "mcp": {
+    "source": {
+      "image": {
+        "repository": "weftplane/mcp/weather",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "port": 8080
+      }
+    },
+    "transport": "streamable-http",
+    "capabilities": [
+      "tools"
+    ],
+    "expose": "cluster"
+  },
+  "resourceVersion": "1",
+  "conditions": [],
+  "createdAt": "2026-11-22T00:00:00Z"
+}

@@ -1,0 +1,30 @@
+{
+  "release": {
+    "id": "0190bbbb-2222-7222-8222-000000000002",
+    "name": "demo-b",
+    "namespace": "nsa",
+    "workspace": "ws-a",
+    "project": "nsa",
+    "artifact": {
+      "type": "agent",
+      "name": "demo",
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "repository": "registry.example/weftplane/agent/demo",
+      "version": "1.0.0",
+      "verification": {"cosignStatus": "verified", "policyState": "clear"}
+    },
+    "runtime": {"adapter": "kagent", "replicas": 2},
+    "revision": 3,
+    "resourceVersion": "8",
+    "conditions": [
+      {"type": "Ready", "status": "True", "observedGeneration": 3, "lastTransitionTime": "2026-11-18T00:01:00Z", "reason": "Ready", "message": "adapter ready"}
+    ],
+    "createdAt": "2026-11-18T00:00:00Z"
+  },
+  "events": [],
+  "definition": {
+    "name": "demo-def",
+    "namespace": "nsa",
+    "spec": {"modelProfile": {"provider": "openai", "model": "gpt-4o-mini"}}
+  }
+}

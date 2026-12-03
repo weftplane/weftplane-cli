@@ -1,0 +1,81 @@
+[
+  {
+    "id": "0190aaaa-1111-7111-8111-000000000001",
+    "name": "demo-a",
+    "namespace": "nsa",
+    "workspace": "ws-a",
+    "project": "nsa",
+    "artifact": {
+      "type": "agent",
+      "name": "demo",
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "repository": "registry.example/weftplane/agent/demo",
+      "version": "0.9.0",
+      "verification": {
+        "cosignStatus": "verified",
+        "policyState": "clear"
+      }
+    },
+    "runtime": {
+      "adapter": "kagent",
+      "replicas": 1
+    },
+    "revision": 1,
+    "resourceVersion": "5",
+    "conditions": [
+      {
+        "type": "Ready",
+        "status": "True",
+        "observedGeneration": 1,
+        "lastTransitionTime": "2026-11-17T00:02:00Z",
+        "reason": "Ready",
+        "message": "adapter ready"
+      }
+    ],
+    "createdAt": "2026-11-17T00:00:00Z"
+  },
+  {
+    "id": "0190bbbb-2222-7222-8222-000000000002",
+    "name": "demo-b",
+    "namespace": "nsa",
+    "workspace": "ws-a",
+    "project": "nsa",
+    "artifact": {
+      "type": "agent",
+      "name": "demo",
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "repository": "registry.example/weftplane/agent/demo",
+      "version": "1.0.0",
+      "verification": {
+        "cosignStatus": "verified",
+        "policyState": "clear"
+      }
+    },
+    "runtime": {
+      "adapter": "kagent",
+      "replicas": 2,
+      "serviceAccountName": "demo-sa"
+    },
+    "revision": 2,
+    "resourceVersion": "7",
+    "conditions": [
+      {
+        "type": "Ready",
+        "status": "False",
+        "observedGeneration": 2,
+        "lastTransitionTime": "2026-11-18T00:05:00Z",
+        "reason": "Waiting",
+        "message": "adapter rollout pending"
+      },
+      {
+        "type": "Placed",
+        "status": "True",
+        "observedGeneration": 2,
+        "lastTransitionTime": "2026-11-18T00:04:00Z",
+        "reason": "Placed",
+        "message": "placed on cluster kind-local"
+      }
+    ],
+    "createdAt": "2026-11-18T00:00:00Z"
+  }
+]

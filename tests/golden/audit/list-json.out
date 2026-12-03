@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "id": "0190cccc-7777-7777-7777-000000000001",
+      "time": "2026-11-22T10:00:00Z",
+      "actorType": "user",
+      "actorDisplay": "vs",
+      "action": "release.create",
+      "resourceType": "release",
+      "resourceId": "nsa/demo",
+      "requestId": "req-audit-1",
+      "outcome": "success"
+    },
+    {
+      "id": "0190cccc-7777-7777-7777-000000000002",
+      "time": "2026-11-22T10:05:00Z",
+      "actorType": "service_account",
+      "action": "publish.commit",
+      "resourceType": "version",
+      "resourceId": "0190cccc-7777-7777-7777-000000000009",
+      "requestId": "req-audit-2",
+      "decisionId": "0190cccc-4444-7444-8444-00000000000b",
+      "outcome": "success"
+    }
+  ]
+}

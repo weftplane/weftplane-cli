@@ -1,0 +1,2 @@
+TRACE  SPAN  NAME      STATUS  DURATION  TS
+tr-1   sp-1  llm.call  error   1ms       2026-11-20T12:00:00Z

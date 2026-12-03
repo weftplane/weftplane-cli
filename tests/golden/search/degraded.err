@@ -1,0 +1,1 @@
+warning: registry catalog is degraded (backend unreachable); results are catalog-only and digests are not re-verified against the backend

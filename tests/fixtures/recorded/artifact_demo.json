@@ -1,0 +1,50 @@
+{
+  "id": "0190cccc-1111-7111-8111-000000000001",
+  "type": "agent",
+  "name": "demo",
+  "workspaceId": "ws-a",
+  "description": "Demo agent for goldens",
+  "deprecated": false,
+  "createdAt": "2026-11-01T00:00:00Z",
+  "updatedAt": "2026-11-17T00:00:00Z",
+  "latestVersion": {
+    "id": "0190cccc-2222-7222-8222-00000000000a",
+    "artifactId": "0190cccc-1111-7111-8111-000000000001",
+    "version": "1.0.0",
+    "digest": "sha256:dd06117e781aa560fd59c14c83bd77f26e0b90e8b127466050a4335d8116bf79",
+    "manifestMediaType": "application/vnd.oci.image.manifest.v1+json",
+    "configDigest": "sha256:ccc1111111111111111111111111111111111111111111111111111111111111",
+    "sizeBytes": 227,
+    "layerCount": 1,
+    "publishedBy": "dev@example.com",
+    "publishedAt": "2026-11-01T00:00:00Z",
+    "policyState": "ok",
+    "channels": ["stable"]
+  },
+  "versions": [
+    {
+      "id": "0190cccc-2222-7222-8222-00000000000a",
+      "artifactId": "0190cccc-1111-7111-8111-000000000001",
+      "version": "1.0.0",
+      "digest": "sha256:dd06117e781aa560fd59c14c83bd77f26e0b90e8b127466050a4335d8116bf79",
+      "manifestMediaType": "application/vnd.oci.image.manifest.v1+json",
+      "configDigest": "sha256:ccc1111111111111111111111111111111111111111111111111111111111111",
+      "sizeBytes": 227,
+      "layerCount": 1,
+      "publishedBy": "dev@example.com",
+      "publishedAt": "2026-11-01T00:00:00Z",
+      "policyState": "ok",
+      "channels": ["stable"]
+    }
+  ],
+  "descriptor": {"schemaVersion": 1, "agent": {"name": "demo", "version": "1.0.0"}},
+  "readme": "# Demo\nAn example agent.\n",
+  "referrals": [{"kind": "mcp", "name": "fetcher", "version": "2.0.0"}],
+  "verification": {
+    "cosign": {"status": "verified", "details": {"signatures": 1}},
+    "sbom": {"digest": "sha256:sbom111111111111111111111111111111111111111111111111111111111111", "mediaType": "application/spdx+json"},
+    "provenance": {"digest": "sha256:prov111111111111111111111111111111111111111111111111111111111111", "status": "attested"},
+    "verifiedAt": "2026-11-01T00:00:00Z"
+  },
+  "curation": {"status": "reviewed", "reviewer": "curator@example.com", "notes": "", "updatedAt": "2026-11-10T00:00:00Z"}
+}

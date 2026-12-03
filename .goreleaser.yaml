@@ -1,0 +1,38 @@
+version: 2
+
+# weftplane-cli release packaging (design-cli §9, D-12, D-14). The alias
+# script ships in every archive so `weftplane` and `wftctl` are
+# interchangeable on PATH.
+#
+# Phase 6 hardening (deliberately absent, mirrors the registry release
+# workflow): cosign-keyless signatures and SPDX 2.3 SBOM attestations for
+# every artifact attach here per the platform supply-chain plan; Homebrew
+# tap and Scoop bucket publishing also land in that phase.
+
+builds:
+  - id: wftctl
+    main: ./cmd/wftctl
+    binary: wftctl
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+      - -X github.com/weftplane/weftplane-cli/internal/cli.Version={{.Version}} -X github.com/weftplane/weftplane-cli/internal/cli.Commit={{.FullCommit}}
+
+archives:
+  - id: wftctl
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: >-
+      wftctl_{{ .Version }}_{{ title .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}
+    files:
+      - weftplane          # alias script in every archive (D-12)
+      - weftplane.cmd      # Windows alias (D-12)
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt   # SHA-256, published per release

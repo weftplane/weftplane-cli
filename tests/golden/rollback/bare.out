@@ -1,0 +1,4 @@
+rollback nsa/demo-b → sha256:1111111111111111111111111111111111111111111111111111111111111111 (previous ready revision)
+create   release demo in nsa … accepted
+policy   allowed — audit 0190cccc-3333-7333-8333-000000000003 (pre-check; admission is authoritative)
+note: new revision of demo — the prior digest remains in the history

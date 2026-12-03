@@ -1,0 +1,3 @@
+scaled   nsa/demo-b → replicas 2 (new revision, digest pin immutable)
+wait     Ready=True (Ready)
+ready in 0.0s — kagent adapter, 2/2 replicas

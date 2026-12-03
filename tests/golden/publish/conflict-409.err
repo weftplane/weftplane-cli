@@ -1,0 +1,4 @@
+  * bundle built descriptor 209 B, 1 layers, 227 B total
+error: Version conflict [version-conflict]
+  version 1.0.0 of agent/demo is already committed with digest sha256:deadbeef; tags are immutable (S2.6)
+  requestId: req-golden-1

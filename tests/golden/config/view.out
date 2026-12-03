@@ -1,0 +1,12 @@
+KEY         VALUE
+context     test
+config      $TMP/config.yaml
+state-home  $TMP
+server      http://127.0.0.1:PORT
+workspace   ws-a
+issuer
+lens-url
+output      table
+store       env
+update-url  https://github.com/weftplane/weftplane-cli/releases/latest
+token       wfp_golden_t… (from env)

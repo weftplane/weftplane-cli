@@ -1,0 +1,3 @@
+token usage:
+PROJECT  RELEASE              DAY         MODEL  IN   OUT  RECORDS
+(all)    sha256:abc123def456  2026-11-20         150  45   2

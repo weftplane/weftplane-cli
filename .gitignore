@@ -1,0 +1,10 @@
+# Binaries
+/wftctl
+dist/
+
+# Test and coverage artifacts (golden .out fixtures are tracked, never ignored)
+coverage.txt
+
+# Editor and OS noise
+.DS_Store
+*.swp

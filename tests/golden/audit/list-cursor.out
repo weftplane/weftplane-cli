@@ -1,0 +1,2 @@
+TIME                  ACTOR  ACTION         RESOURCE          OUTCOME
+2026-11-22T10:10:00Z  vs     release.scale  release/nsa/demo  success

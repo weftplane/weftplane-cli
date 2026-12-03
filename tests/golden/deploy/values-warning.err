@@ -1,0 +1,1 @@
+warning: values key "api_key" matches the secret-shape predicate; literal secrets are rejected (D10) — use secretKeyRef

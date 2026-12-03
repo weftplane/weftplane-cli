@@ -1,0 +1,4 @@
+NAME    TYPE   CURATION   SIG       VERSION  WORKSPACE
+demo    agent  reviewed   verified  1.0.0    ws-a
+helper  agent  community  unsigned  0.3.1    ws-a
+facets: curation community=1 reviewed=1 · sig verified=1 · type agent=2

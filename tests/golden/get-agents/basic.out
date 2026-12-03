@@ -1,0 +1,3 @@
+NAME    NAMESPACE  ARTIFACT                                            VERSION  ADAPTER  READY  AGE
+demo-a  nsa        registry.example/weftplane/agent/demo@111111111111  0.9.0    kagent   True   1d
+demo-b  nsa        registry.example/weftplane/agent/demo@222222222222  1.0.0    kagent   False  0s

@@ -1,0 +1,2 @@
+rollback nsa/demo-b → sha256:1111111111111111111111111111111111111111111111111111111111111111 (digest from timeline)
+dry-run: no changes made

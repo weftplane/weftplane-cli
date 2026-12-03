@@ -1,0 +1,1 @@
+{"type": "https://weftplane.io/problems/version-conflict", "title": "Version conflict", "status": 409, "detail": "version 1.0.0 of agent/demo is already committed with digest sha256:deadbeef; tags are immutable (S2.6)", "instance": "/v1/workspaces/ws-a/publish/sessions", "requestId": "req-golden-1"}

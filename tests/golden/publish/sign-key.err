@@ -1,0 +1,7 @@
+  * bundle built descriptor 209 B, 1 layers, 227 B total
+  * validating   shape ok, referrals resolved
+  * pushed       127.0.0.1:PORT/weftplane/agent/demo:v1.0.0 (staged)
+  * signed       cosign simple-signing envelope (.sig referrer)
+  * committed    sha256:0a140aaf920596cc23380c6629c73d60a9fd4f3aa0b3443ef67def152fb1a273
+published demo@1.0.0 (digest sha256:0a140aaf920596cc23380c6629c73d60a9fd4f3aa0b3443ef67def152fb1a273)
+policy state: wftctl inspect agent/demo@1.0.0

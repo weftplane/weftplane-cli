@@ -1,0 +1,3 @@
+#!/bin/sh
+# Alias script: `weftplane` and `wftctl` are interchangeable (D-12).
+exec wftctl "$@"

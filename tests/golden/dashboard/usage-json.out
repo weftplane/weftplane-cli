@@ -1,0 +1,14 @@
+{
+  "records": [
+    {
+      "eventTime": "2026-11-20T12:00:00Z",
+      "model": "gpt-5",
+      "releaseDigest": "sha256:abc123def456",
+      "releaseName": "demo",
+      "tokenSource": "usage_record",
+      "tokensIn": "120",
+      "tokensOut": "30",
+      "workspaceId": "ws-a"
+    }
+  ]
+}

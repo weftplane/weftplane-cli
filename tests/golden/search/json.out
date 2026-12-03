@@ -1,0 +1,57 @@
+{
+  "results": [
+    {
+      "id": "0190cccc-1111-7111-8111-000000000001",
+      "type": "agent",
+      "name": "demo",
+      "workspaceId": "ws-a",
+      "description": "Demo agent",
+      "latest": {
+        "id": "0190cccc-2222-7222-8222-00000000000a",
+        "artifactId": "0190cccc-1111-7111-8111-000000000001",
+        "version": "1.0.0",
+        "digest": "sha256:dd06117e781aa560fd59c14c83bd77f26e0b90e8b127466050a4335d8116bf79",
+        "manifestMediaType": "application/vnd.oci.image.manifest.v1+json",
+        "sizeBytes": 227,
+        "layerCount": 1,
+        "publishedBy": "dev@example.com",
+        "publishedAt": "2026-11-01T00:00:00Z",
+        "policyState": "ok",
+        "channels": [
+          "stable"
+        ]
+      },
+      "curation": "reviewed",
+      "cosignStatus": "verified",
+      "score": 0.98
+    },
+    {
+      "id": "0190cccc-1111-7111-8111-000000000002",
+      "type": "agent",
+      "name": "helper",
+      "workspaceId": "ws-a",
+      "description": "Community helper",
+      "latest": {
+        "id": "0190cccc-2222-7222-8222-00000000000b",
+        "version": "0.3.1",
+        "digest": "sha256:bbb1111111111111111111111111111111111111111111111111111111111111",
+        "publishedAt": "2026-10-20T00:00:00Z",
+        "policyState": "ok"
+      },
+      "curation": "community",
+      "cosignStatus": "unsigned",
+      "score": 0.72
+    }
+  ],
+  "facets": {
+    "types": {
+      "agent": 2
+    },
+    "curations": {
+      "community": 1,
+      "reviewed": 1
+    },
+    "labels": {},
+    "sigVerified": 1
+  }
+}

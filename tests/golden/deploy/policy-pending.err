@@ -1,0 +1,4 @@
+error: Policy pending [policy-pending]
+  admission decision pending — retry or inspect the decision
+  ruleIds: scan-pending
+  requestId: req-golden-1

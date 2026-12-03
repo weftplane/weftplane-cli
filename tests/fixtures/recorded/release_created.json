@@ -1,0 +1,22 @@
+{
+  "id": "0190cccc-3333-7333-8333-000000000003",
+  "name": "demo",
+  "namespace": "nsa",
+  "workspace": "ws-a",
+  "project": "nsa",
+  "artifact": {
+    "type": "agent",
+    "name": "demo",
+    "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "repository": "registry.example/weftplane/agent/demo",
+    "version": "1.0.0",
+    "verification": {"cosignStatus": "verified", "policyState": "clear"}
+  },
+  "runtime": {"adapter": "kagent", "replicas": 2},
+  "revision": 1,
+  "resourceVersion": "1",
+  "conditions": [
+    {"type": "Placed", "status": "Unknown", "observedGeneration": 1, "lastTransitionTime": "2026-11-18T00:00:00Z", "reason": "Pending", "message": "waiting for placement"}
+  ],
+  "createdAt": "2026-11-18T00:00:00Z"
+}

@@ -1,0 +1,4 @@
+error: Policy denied [policy-denied]
+  publish blocked by workspace policy
+  ruleIds: signature-required, scan-critical-zero
+  requestId: req-golden-1
