@@ -205,7 +205,7 @@ func newContextCmd() *cobra.Command {
 
 	set := &cobra.Command{
 		Use:   "set <name> key=value…",
-		Short: "Create or update a context (server, workspace, issuer, store)",
+		Short: "Create or update a context (server, workspace, issuer, store, lens-url)",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return Run(func(rt *Runtime) error {
