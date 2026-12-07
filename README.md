@@ -10,7 +10,7 @@ Part of the [Weftplane](https://github.com/weftplane/weftplane) platform.
 
 ## Status
 
-**v1.0.0.** The binary ships:
+**v1.0.1.** The binary ships:
 
 - Catalog reads: `search`, `inspect` (`--verify`, exit codes 0/1/2), `pull`
 - Publishing: `publish` with `--sign`/`--sbom`/`--provenance` and
@@ -28,6 +28,30 @@ the binary. See [docs/design-cli.md](docs/design-cli.md) for the design.
 
 ## Install
 
+Download a release archive from the
+[v1.0.1 release page](https://github.com/weftplane/weftplane-cli/releases/tag/v1.0.1)
+— `checksums.txt` (SHA-256) plus per-platform archives:
+
+| Archive | Platform |
+|---|---|
+| `wftctl_1.0.1_Darwin_x86_64.tar.gz` | macOS (Intel) |
+| `wftctl_1.0.1_Darwin_arm64.tar.gz` | macOS (Apple silicon) |
+| `wftctl_1.0.1_Linux_x86_64.tar.gz` | Linux (amd64) |
+| `wftctl_1.0.1_Linux_arm64.tar.gz` | Linux (arm64) |
+| `wftctl_1.0.1_Windows_x86_64.zip` | Windows (amd64) |
+| `wftctl_1.0.1_Windows_arm64.zip` | Windows (arm64) |
+
+```sh
+# example: macOS Apple silicon
+curl -LO https://github.com/weftplane/weftplane-cli/releases/download/v1.0.1/wftctl_1.0.1_Darwin_arm64.tar.gz
+curl -LO https://github.com/weftplane/weftplane-cli/releases/download/v1.0.1/checksums.txt
+grep Darwin_arm64 checksums.txt | shasum -a 256 -c -
+tar xzf wftctl_1.0.1_Darwin_arm64.tar.gz
+sudo mv wftctl /usr/local/bin/
+```
+
+Or with a Go 1.25+ toolchain:
+
 ```sh
 go install github.com/weftplane/weftplane-cli/cmd/wftctl@latest
 ```
@@ -39,7 +63,7 @@ are interchangeable on PATH.
 
 ```sh
 wftctl login                       # device flow (or: wftctl login --browser)
-wftctl search agent --label kubernetes
+wftctl search agent --label env=kubernetes
 wftctl inspect agent/demo --verify # exit 0 verified / 1 failed / 2 unsigned
 wftctl pull agent/demo@v1.0.0
 wftctl publish agent --file ./demo/BUNDLE.yaml

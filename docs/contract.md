@@ -121,7 +121,7 @@ Table columns (human output): NAME, SERVER, WORKSPACE, STORE, CURRENT
 
 ### `wftctl context set`
 
-Create or update a context (server, workspace, issuer, store)
+Create or update a context (server, workspace, issuer, store, lens-url)
 
 Usage: `wftctl context set <name> key=value…`
 

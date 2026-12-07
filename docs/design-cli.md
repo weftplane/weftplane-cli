@@ -1,19 +1,12 @@
 # Weftplane CLI — Design
 
-| Field | Value |
-|---|---|
-| Document | `design-cli.md` |
-| Status | Current — v1.0.0 |
-| Scope | `wftctl` command contract (C10): command tree, auth, output/exit codes, config, key flows, security, testing, release engineering |
-| Parent | `design-platform.md` |
-| Contract ownership | **C10** — CLI command contract (`wftctl`) (§5) |
-| Siblings | `design-core.md` (C1), `design-registry.md` (C2/C3), `design-operator.md` (C4), `design-gate.md` (C5/C6), `design-fleet.md` (C7), `design-lens.md` (C9) |
+Status: current — **v1.0.1**. This document owns contract **C10**, the `wftctl` command contract (§5): command tree, auth, output/exit codes, config, key flows, security, testing, release engineering. Sibling component designs (platform, core, registry, operator, gate, fleet, lens) live in their own repositories.
 
 ---
 
 ## 1. Purpose
 
-The CLI (`wftctl`, repo `weftplane-cli`) is the platform's primary *human-and-CI* interface: every platform workflow in `design-platform.md` §10 is performable from a terminal with `wftctl` alone. It is a single static Go binary (Go 1.25+) distributed via GoReleaser with Homebrew/Scoop packaging and a `weftplane` alias script in every release archive.
+The CLI (`wftctl`, repo `weftplane-cli`) is the platform's primary *human-and-CI* interface: every platform workflow in the platform design (§10) is performable from a terminal with `wftctl` alone. It is a single static Go binary (Go 1.25+) distributed via GoReleaser release archives (per-OS/arch `tar.gz`/zip plus a SHA-256 `checksums.txt`) with a `weftplane` alias script in every archive; Homebrew/Scoop packaging is planned, not shipped at v1.0.1.
 
 This document owns contract **C10** — the command contract: verb names, flags, output shapes, exit codes, and the client-side behaviors other components rely on (device-flow login per Core §6.1, verification exit codes per Registry §6.2, publish progress per Registry §6.1/Core §6.3). It specifies the device-flow hardening behaviors end to end (anti-phishing notice, ≤ 15-min device-code enforcement, plaintext-store opt-in warning — §6.1), the fleet abort/rollback verbs (§6.6), and deep-link handling (§6.7).
 
@@ -230,11 +223,12 @@ wftctl
 │                            #   interactive terminal — never in --output json, logs, or files;
 │                            #   thereafter prefix-only (§7)
 ├─ governance — v1.0.0
-│  ├─ audit [--since DUR] [--actor X] [--type io.weftplane.*] [--resource ref] [--verify]
-│  │                         #   reads Core C1 /v1/audit (+ /v1/audit/verify) — never Lens (Lens §7.6)
-│  ├─ approvals list [--status pending] | approvals decide <id> --approve|--reject --reason S
-│  └─ dashboard [query] [--link] [--since DUR] [--group-by release|cluster]
-│                            #   terminal mode = proxied Lens tables; --link = deep link (§6.7)
+│  ├─ audit list [--actor X] [--kind K] [--limit N] [--since T] [--until T] [--cursor C]
+│  │                         #   + audit get <event-id>; reads Core C1 /v1/audit — never Lens (Lens §7.6)
+│  ├─ approvals list [--status pending|approved|denied|expired|void] [--kind K] [--name N] [--namespace NS] [--page-size N]
+│  ├─ approvals decide <approval-id> --approve|--deny [--reason NOTE] [--yes]
+│  └─ dashboard [--group-by project|release|day|model] [--limit N] [--since T] [--until T] [--cursor C]
+│                            #   + cost|usage|traces|trace <id> subcommands; terminal mode = proxied Lens tables (§6.7)
 ├─ fleet — planned (via Core; Fleet C7; §6.6)
 │  ├─ fleet status <name>    #   per-cluster revisions, waves, conditions
 │  └─ fleet abort <name> [--rollback] [--yes]
@@ -248,8 +242,8 @@ wftctl
 │  └─ config view | config path | config set key=value…
 └─ meta — v1.0.0
    ├─ completion {bash|zsh|fish|powershell}
-   ├─ version [-o json] [--check]      #   --check ≡ `update check`
-   └─ update check                     #   user-initiated only (§5.7); prints upgrade instructions
+   ├─ version [-o json]                #   global -o/--output; update status is the separate `update check` verb
+   └─ update check                     #   user-initiated only (§5.7)
 ```
 
 Rules binding the tree:
@@ -323,6 +317,7 @@ Rules: exactly one process exit code per run; `--json` output does not change ex
 | `WEFTPLANE_WORKSPACE` | context `workspace` |
 | `WEFTPLANE_TOKEN` | credentials entirely — `wfp_` api token for CI (§4.2); **the only sanctioned non-interactive path** |
 | `WEFTPLANE_LENS_TOKEN` | Lens query credentials (used by `dashboard`) |
+| `WEFTPLANE_LENS_URL` | `lens-url` on the context (Lens query endpoint used by `dashboard`) |
 | `WEFTPLANE_OUTPUT` | `defaults.output` |
 | `WEFTPLANE_UPDATE_URL` | `defaults.update-url` (set `""` to disable, air-gap) |
 | `NO_COLOR` | color |
@@ -353,7 +348,7 @@ Rules: exactly one process exit code per run; `--json` output does not change ex
 
 `contractVersion` is the C10 minor the binary implements (§5.2 rule 1); scripts may pin against it.
 - **Compatibility matrix reporting:** the binary embeds a static `maxSupportedCoreMinor`/`minSupportedCoreMinor` pair (the N-2 window) and a kagent/protocol pin table where relevant. The CLI compares against server build info when available — server-side version introspection is not yet part of Core's API; until it lands, `version` prints the CLI's expectations only. On detected mismatch (once available), every command prints one warning line: `warning: wftctl 0.x expects Core 0.y–0.z; server reports 0.w — see the compatibility matrix`, never fails the command.
-- **Update check — no phone-home:** `wftctl update check` (and `version --check`) performs a single user-initiated HTTPS GET to `defaults.update-url` (GitHub releases latest); nothing is sent except the request itself (no telemetry, no machine id); **no automatic/background checks ever run**. It prints the latest version and platform-specific upgrade instructions (brew/scoop/curl) — it never self-modifies the binary (NG-4). Air-gapped installs set `update-url: ""` and the verb exits 0 with `update checks disabled`.
+- **Update check — no phone-home:** `wftctl update check` performs a single user-initiated HTTPS GET to `defaults.update-url` (GitHub releases latest); nothing is sent except the request itself (no telemetry, no machine id); **no automatic/background checks ever run**. It prints the outcome (up to date, or the newer release to download from the GitHub releases page) — it never self-modifies the binary (NG-4). Air-gapped installs set `update-url: ""` (`wftctl config set defaults.update-url=""`, or `WEFTPLANE_UPDATE_URL=""`) and the verb exits 0 with `update checks disabled`.
 
 ### 5.8 The C10 contract page
 
@@ -500,15 +495,15 @@ Per Core §5.7, the CLI is the **SSE-over-HTTP/2** consumer:
 
 The `fleet` and `clusters` verb groups are specified here and are **not yet part of the v1.0.0 binary** (§5.2).
 
-- **`cluster register`** (the first REST-only exception): the operator runs `wftctl cluster register --name prod-west --kubeconfig ~/.kube/config` after `POST /v1/clusters` returned the **one-time** bootstrap token (Core §6.6: token shown once, hashed server-side). The CLI writes it into the target cluster as a Secret — default name `weftplane-bootstrap` (key `token`), `--secret-name` override — in the agent's install namespace, with `0600`-equivalent Secret handling and **never echoing the token** (prefix only). It prints the reminder that the agent chart reads this Secret and verifies the Core endpoint against the pinned platform CA before presenting the token (Fleet §5.2). The Secret name must agree with the agent chart's `clusterName (or read from the bootstrap Secret)` value (agreed in `design-fleet.md`). `cluster register` needs only: the token (from Core, platform-admin-authenticated), the kubeconfig, and the namespace — it never needs platform credentials *in* the target cluster beyond writing that one Secret.
+- **`cluster register`** (the first REST-only exception): the operator runs `wftctl cluster register --name prod-west --kubeconfig ~/.kube/config` after `POST /v1/clusters` returned the **one-time** bootstrap token (Core §6.6: token shown once, hashed server-side). The CLI writes it into the target cluster as a Secret — default name `weftplane-bootstrap` (key `token`), `--secret-name` override — in the agent's install namespace, with `0600`-equivalent Secret handling and **never echoing the token** (prefix only). It prints the reminder that the agent chart reads this Secret and verifies the Core endpoint against the pinned platform CA before presenting the token (Fleet §5.2). The Secret name must agree with the agent chart's `clusterName (or read from the bootstrap Secret)` value (agreed in the Fleet design). `cluster register` needs only: the token (from Core, platform-admin-authenticated), the kubeconfig, and the namespace — it never needs platform credentials *in* the target cluster beyond writing that one Secret.
 - **`cluster list|delete|rotate-token`**: map 1:1 to Core §5.2 (`GET/DELETE /v1/clusters…`; `POST /v1/clusters/{name}:rotate-token` — the replacement one-time token is displayed once, then the CLI re-offers to run `cluster register` to deliver it). `delete` confirms with the revocation consequence: `revokes the agent cert + all bootstrap tokens within 60 s`.
 - **`fleet status`/`fleet abort`:** abort is **Core-mediated** — `wftctl fleet abort <name>` calls Core, which patches the `AgentFleet` annotation `agents.weftplane.io/fleet-abort` (Fleet: "Core patches the AgentFleet annotation — Core drives the Fleet flow"). The CLI **never patches Fleet CRs from the GitOps side** — that would bypass Core authz/audit and violates the REST-only rule. `--rollback` adds the revert-revision request; the CLI renders the pre-flight denial if the revert revision is denied (same rule as any revision). Output contract: per-cluster table (cluster, revision, wave, condition, ack age) sourced from `fleet status`; abort prints the cancel/revert plan and requires `--yes`. The **exact C1 endpoint shape** (`/v1/fleets/{name}:abort` or equivalent) is owned by Core/Fleet; the C10 verbs and output contract above are fixed.
 
 ### 6.7 — Audit, approvals, dashboard
 
-- **`audit`** reads **Core's** `/v1/audit` (C1) — *not* Lens (Lens §7.6: "wftctl audit reads Core's audit API… never Lens"). Renders the hash-chained rows as a table (time, actor, action, resource, outcome, decision-id, request-id); `--verify` calls `GET /v1/audit/verify` (PA/AU roles) and prints the latest chain-verification result (pass/fail + anchored head) — failure renders in red with `io.weftplane.audit.verification_failed` referenced. Gate decision *reads* ride the same C1 audit surface.
-- **`approvals list|decide`** (design-gate §5.6: approver UX traverses Core's C6 proxy; Gate never accepts end-user REST): `list --status pending` renders the approval inbox (decision, requested changes digest, requester, expiry countdown); `decide <id> --approve|--reject --reason S` POSTs via Core. **Self-approval is server-enforced** ("the change author cannot satisfy their own approval") — the CLI renders the resulting deny with its reason verbatim and exit 1; it does not pre-filter (client-side filtering would mislead about what the server will accept). Approvals expire — expired decisions render from the list with their expiry.
-- **`dashboard`** (Lens §"CLI views boundary"): **terminal mode** (default) renders cost/usage tables from the Core-proxied Lens endpoints (C9 §5.5 proxy routes — Core-owned; the CLI consumes the C1 proxy shapes): token spend by release/cluster/model, error rates, deploy-event timeline. **Link mode** (`--link`): requests a short-lived, workspace-scoped deep link and prints it (opening the browser when on a TTY). The CLI treats the link token as **opaque**: no parsing, no storage, no logging (prefix only in `-vv`); format/lifetime are owned by `design-console.md`. **No telemetry data flows through the CLI in link mode**.
+- **`audit`** reads **Core's** `/v1/audit` (C1) — *not* Lens (Lens §7.6: "wftctl audit reads Core's audit API… never Lens"). Renders the hash-chained rows as a table (time, actor, action, resource, outcome, decision-id, request-id); a `--verify` chain check against `GET /v1/audit/verify` (PA/AU roles — pass/fail + anchored head, `io.weftplane.audit.verification_failed` on failure) is recorded, not shipped at v1.0.1. Gate decision *reads* ride the same C1 audit surface.
+- **`approvals list|decide`** (Gate design §5.6: approver UX traverses Core's C6 proxy; Gate never accepts end-user REST): `list --status pending` renders the approval inbox (decision, requested changes digest, requester, expiry countdown); `decide <approval-id> --approve|--deny [--reason NOTE]` POSTs via Core. **Self-approval is server-enforced** ("the change author cannot satisfy their own approval") — the CLI renders the resulting deny with its reason verbatim and exit 1; it does not pre-filter (client-side filtering would mislead about what the server will accept). Approvals expire — expired decisions render from the list with their expiry.
+- **`dashboard`** (Lens §"CLI views boundary"): **terminal mode** (default) renders cost/usage tables from the Core-proxied Lens endpoints (C9 §5.5 proxy routes — Core-owned; the CLI consumes the C1 proxy shapes): token spend by project/release/day/model, error rates, deploy-event timeline. **Link mode** (recorded, not shipped at v1.0.1 — no `--link` flag): would request a short-lived, workspace-scoped deep link and print it (opening the browser when on a TTY). The CLI would treat the link token as **opaque**: no parsing, no storage, no logging (prefix only in `-vv`); format/lifetime are owned by the Console design. **No telemetry data flows through the CLI in link mode**.
 
 ### 6.8 — Standalone and air-gapped operation
 
@@ -539,7 +534,7 @@ The CLI is untrusted-adjacent: it holds the user's *own* credentials and operate
 | TLS downgrade / MITM | Corporate proxies, misconfig | TLS always on; `--insecure` requires `--insecure-ok-i-know`, prints a persistent warning, and refuses on verbs that send credentials unless re-confirmed (§4.1); cert-pinned CA verification is the *agent's* job, but the CLI reports server cert errors verbatim |
 | Malicious artifact content | Bundle layers, tar paths, descriptor | The CLI treats artifact content as data: skill-asset tars are extracted with the Registry §7.3 traversal validator before any local use; descriptors are parsed strictly (unknown fields rejected); `inspect`/`verify` never execute anything from a bundle |
 | Tampered local cache | `~/.weftplane/cache` poisoning | Cache is content-addressed by digest; fetched bytes are digest-verified before caching (mirroring the Operator's cache discipline); cache misses fall back to re-fetch |
-| Malicious update feed | Compromised release channel | `update check` is read-only and user-initiated (§5.7); it never executes or downloads a binary; upgrade instructions point at the package managers; release artifacts are cosign-signed + checksummed (§9) and the docs show `cosign verify` for the paranoid |
+| Malicious update feed | Compromised release channel | `update check` is read-only and user-initiated (§5.7); it never executes or downloads a binary; it points at the GitHub releases page; release artifacts are checksummed (§9 — cosign signatures are Phase 6 hardening, not shipped at v1.0.1) |
 | Prompt injection via artifact metadata | README/description rendering | Artifact metadata renders as **plain text** (tables), never markdown/HTML; no terminal escape sequences pass through from server data (ANSI-stripped on render); URLs in output are printed, not auto-opened, except the user-initiated `verification_uri`/dashboard link |
 | Secrets in values files | `deploy --values-file` | The CLI does not validate or transform values (Core/Gate own secret-values enforcement); it warns once when a values file key matches the published secret-shape predicate (Operator §4.1 constants) — best-effort defense-in-depth, never a blocker |
 
@@ -583,10 +578,10 @@ tests/
 
 ## 9. Deployment and operations
 
-- **Build/release:** Go 1.25+; GoReleaser — multi-platform archives (linux/macOS/windows × amd64/arm64), **cosign-keyless signatures + SHA-256 checksums file** for every artifact, SBOM attestation (SPDX 2.3), reproducible ldflags (`-X` version/commit). Archives include the **`weftplane` alias script** (a 3-line `exec wftctl "$@"` shim, `#!/bin/sh`, for Unix; `weftplane.cmd` for Windows) so `weftplane` and `wftctl` are interchangeable on PATH. Sketch (normative targets, not a copy-paste config):
+- **Build/release:** Go 1.25+; GoReleaser — multi-platform archives (linux/macOS/windows × amd64/arm64) with a **SHA-256 `checksums.txt`** published per release and reproducible ldflags (`-X` version/commit). Archives include the **`weftplane` alias script** (a 3-line `exec wftctl "$@"` shim, `#!/bin/sh`, for Unix; `weftplane.cmd` for Windows) so `weftplane` and `wftctl` are interchangeable on PATH. Cosign-keyless signatures, SPDX 2.3 SBOM attestations, and Homebrew/Scoop publishing are Phase 6 hardening — planned, not shipped at v1.0.1. Sketch (normative targets, not a copy-paste config; matches the shipped `.goreleaser.yaml`):
 
 ```yaml
-# .goreleaser.yaml (abridged)
+# .goreleaser.yaml (abridged; the shipped file is normative)
 builds:
   - id: wftctl
     main: ./cmd/wftctl
@@ -598,21 +593,17 @@ builds:
       - -s -w
       - -X github.com/weftplane/weftplane-cli/internal/cli.Version={{.Version}} -X github.com/weftplane/weftplane-cli/internal/cli.Commit={{.FullCommit}}
 archives:
-  - files: [weftplane, weftplane.cmd, README.md, LICENSE]   # alias script in every archive
+  - formats: [tar.gz]                 # windows overrides to zip
+    name_template: >-
+      wftctl_{{ .Version }}_{{ title .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}
+    files: [weftplane, weftplane.cmd, README.md, LICENSE]   # alias script in every archive
 checksum:
   name_template: checksums.txt        # SHA-256, published per release
-signs:
-  - artifacts: checksum               # cosign keyless (keyless + bundle for offline verify)
-sboms:
-  - artifacts: archive                # SPDX 2.3 attestation
-brews:
-  - tap: { owner: weftplane, name: homebrew-tap }
-scoops:
-  - bucket: { owner: weftplane, name: scoop-bucket }
+# Phase 6 hardening (deliberately absent at v1.0.1): signs/sboms/brews/scoops
 ```
-- **Package managers:** Homebrew formula via tap **`weftplane/homebrew-tap`**; **Scoop manifest** in the `weftplane` bucket — both updated by release CI (GoReleaser hooks); checksums published alongside archives.
-- **Image:** `ghcr.io/weftplane/weftplane-cli:<v>` — multi-arch, cosign-signed, SBOM-attached — used where a containerized `wftctl` is wanted (CI pipelines); **no rootless-daemon assumptions**, the image is the same binary.
-- **CI:** GitHub Actions in `weftplane-cli` (lint → unit → goldens → contract → matrix build); path-filtered triggers; nightly cross-repo contract matrix (§8); release checklist requires: goldens green, C10 contract page regenerated, checksums + signatures published, tap/scoop PRs opened, compatibility-matrix entry added to the umbrella repository.
+- **Package managers:** none shipped at v1.0.1 — a Homebrew formula (tap `weftplane/homebrew-tap`) and a Scoop manifest are planned for the Phase 6 hardening pass; distribution is the release archives plus `checksums.txt` on the GitHub releases page.
+- **Image:** none — the CLI publishes no container image or chart (per the v1.0.1 release); a containerized `wftctl` for CI pipelines is planned, not shipped at v1.0.1.
+- **CI:** GitHub Actions in `weftplane-cli` (lint → unit → goldens → contract → matrix build); path-filtered triggers; nightly cross-repo contract matrix (§8); release checklist requires: goldens green, C10 contract page regenerated, checksums published, compatibility-matrix entry added to the umbrella repository.
 - **Support surface:** `wftctl version -o json` is the first diagnostic; `X-Request-Id` quoting is the bug-report convention; the CLI ships no config-migration tooling — config schema changes bump the `config.yaml` `schemaVersion` field with a clear migration note.
 
 ## 10. Risks

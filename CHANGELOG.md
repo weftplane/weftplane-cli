@@ -1,4 +1,14 @@
-# weftplane-cli (wftctl) — v1.0.0
+# weftplane-cli (wftctl) — changelog
+
+## v1.0.1 (2026-12-05)
+
+Republish of the `wftctl` binaries from the consolidated post-GA `main`,
+cut by goreleaser on the `v1.0.1` tag. No command-contract changes
+(`c10-v1`). Assets: `checksums.txt` plus archives for Darwin (arm64,
+x86_64), Linux (arm64, x86_64), and Windows (arm64, x86_64); the CLI
+publishes no container image or chart.
+
+## v1.0.0 (2026-11-27)
 
 Command-line interface for the Weftplane platform. Ships as `wftctl`
 (plus a `weftplane` alias script) for linux/darwin/windows on
