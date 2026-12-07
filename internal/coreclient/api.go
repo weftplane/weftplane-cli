@@ -32,6 +32,10 @@ const (
 	PathPublishSessions     = "/v1/workspaces/"                  // + {ws} + /publish/sessions (C2 #5)
 	PathPublishManifestTmpl = "/v1/publish/sessions/%s/manifest" // C2 #6
 	PathPublishSessionTmpl  = "/v1/publish/sessions/%s"          // C2 #8
+
+	PathWorkspaces                = "/v1/workspaces"                  // + {ws} (IAM §5.2)
+	PathWorkspaceProjectsTmpl     = "/v1/workspaces/%s/projects"      // + /{project}
+	PathWorkspaceRoleBindingsTmpl = "/v1/workspaces/%s/role_bindings" // workspace-scoped bindings
 )
 
 // do is the raw executor: no auth, no retry.
@@ -625,6 +629,107 @@ func (c *Client) PublishSessionStatus(ctx context.Context, sessionID string) (*P
 		return nil, err
 	}
 	return &out.Session, nil
+}
+
+// --- IAM (§5.2 workspaces/projects/role_bindings; the bootstrap checklist
+// in session.go is the only caller — PA session, used exactly once) ---
+
+// Workspace is the §5.2 workspace view (subset).
+type Workspace struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty"`
+	Status      string `json:"status,omitempty"`
+}
+
+// Project is the §5.2 project view (subset).
+type Project struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+// RoleRef names a built-in role (custom roles ride by id; unused here).
+type RoleRef struct {
+	Name         string `json:"name,omitempty"`
+	CustomRoleID string `json:"customRoleId,omitempty"`
+}
+
+// Subject is the §5.2 binding subject.
+type Subject struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+// RoleBinding is the §5.2 binding view (subset).
+type RoleBinding struct {
+	ID      string  `json:"id"`
+	Scope   string  `json:"scope"`
+	Role    RoleRef `json:"role"`
+	Subject Subject `json:"subject"`
+}
+
+// CreateWorkspace creates a workspace (platform admin only). A name conflict
+// surfaces as a 409 problem error — the adopt signal for the checklist.
+func (c *Client) CreateWorkspace(ctx context.Context, name string) (*Workspace, error) {
+	res, err := c.Do(ctx, http.MethodPost, PathWorkspaces, nil, map[string]string{"name": name}, UUIDv7())
+	if err != nil {
+		return nil, err
+	}
+	var out Workspace
+	if err := res.DecodeJSON(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateProject creates a project in the workspace (§5.2; namespace is
+// server-assigned). Name conflict surfaces as a 409 problem error.
+func (c *Client) CreateProject(ctx context.Context, ws, name string) (*Project, error) {
+	res, err := c.Do(ctx, http.MethodPost, fmt.Sprintf(PathWorkspaceProjectsTmpl, ws), nil, map[string]string{"name": name}, UUIDv7())
+	if err != nil {
+		return nil, err
+	}
+	var out Project
+	if err := res.DecodeJSON(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// WorkspaceRoleBindings lists the workspace-scoped bindings (§5.2 cursor
+// envelope; the checklist reads one page — bootstrap-scale only).
+func (c *Client) WorkspaceRoleBindings(ctx context.Context, ws string) ([]RoleBinding, error) {
+	res, err := c.Do(ctx, http.MethodGet, fmt.Sprintf(PathWorkspaceRoleBindingsTmpl, ws), nil, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Items []RoleBinding `json:"items"`
+	}
+	if err := res.DecodeJSON(&out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// GrantWorkspaceRoleBinding creates a workspace-scoped role binding.
+func (c *Client) GrantWorkspaceRoleBinding(ctx context.Context, ws, role, subjectType, subjectID string) (*RoleBinding, error) {
+	body := map[string]any{
+		"scope":   "workspace",
+		"role":    map[string]string{"name": role},
+		"subject": map[string]string{"type": subjectType, "id": subjectID},
+	}
+	res, err := c.Do(ctx, http.MethodPost, fmt.Sprintf(PathWorkspaceRoleBindingsTmpl, ws), nil, body, UUIDv7())
+	if err != nil {
+		return nil, err
+	}
+	var out RoleBinding
+	if err := res.DecodeJSON(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func jsonDecode(b64 string) (map[string]any, error) {

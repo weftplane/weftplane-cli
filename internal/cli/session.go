@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -176,9 +177,24 @@ func saveSession(rt *Runtime, st *coreclient.SessionTokens) error {
 	return nil
 }
 
+// bootstrapChecklist is the §7.5 first-run checklist as the equivalent
+// manual commands, printed for manual completion when a step fails.
+var bootstrapChecklist = []string{
+	"wftctl iam workspaces create default            (platform scope)",
+	"wftctl iam projects create default --workspace default",
+	"wftctl iam bindings grant --role admin --subject user:bootstrap-admin --scope workspace:default",
+}
+
 // runBootstrapLogin implements the bootstrap-token login (§6.1): token via
-// stdin or prompt only (§7 argv hygiene), PA session used exactly once,
-// destroyed after the checklist; the token itself remains single-use.
+// stdin or prompt only (§7 argv hygiene). The PA session EXECUTES the
+// first-run checklist (Core §7.5: workspace default, project default, admin
+// binding for the bootstrap admin) and is then persisted like any login —
+// Core mints a full refreshable session, and it is the working admin
+// credential in clusters without an IdP (§4.2); wftctl logout revokes it.
+// The bootstrap token itself remains single-use. On a step failure the
+// session is still persisted so the remaining steps stay completable
+// manually; a persistence failure revokes the session best-effort — it
+// would otherwise dangle with no local handle.
 func runBootstrapLogin(rt *Runtime, iss string) error {
 	fmt.Fprintln(os.Stderr, "Bootstrap login: paste the bootstrap token (input not echoed):")
 	token, err := readSecret(rt)
@@ -196,24 +212,112 @@ func runBootstrapLogin(rt *Runtime, iss string) error {
 	if err != nil {
 		return PrintProblem(rt, err)
 	}
-	// Use the PA session exactly once: print the first-run checklist (Core
-	// §7.5 — create the first workspace + human admin binding). The CLI
-	// refuses nothing beyond what Core enforces.
-	fmt.Fprintln(os.Stderr, "\nBootstrap checklist (complete with a PA session, then it is destroyed):")
-	fmt.Fprintln(os.Stderr, "  1. wftctl iam workspaces create <name>            (platform scope)")
-	fmt.Fprintln(os.Stderr, "  2. wftctl iam projects create <name> --workspace <ws>")
-	fmt.Fprintln(os.Stderr, "  3. wftctl iam bindings grant --role admin --subject user:<id> --scope workspace:<ws>")
-	fmt.Fprintln(os.Stderr, "\nAfter the checklist (or a mid-way failure) the bootstrap session is destroyed.")
+	// Execute the §7.5 checklist with the PA session. Every step is
+	// create-or-adopt so a re-run (fresh token) stays idempotent.
+	pc := coreclient.New(s.Server)
+	pc.SetTimeout(flags.Timeout)
+	pc.APIToken = st.AccessToken
+	report, done, cerr := runBootstrapChecklist(context.Background(), pc)
 
-	// Destroy the PA session — revoke via DELETE /v1/auth/sessions/{id} and
-	// never persist it (§6.1).
-	if st.SessionID != "" {
-		dc := coreclient.New(s.Server)
-		dc.APIToken = st.AccessToken
-		_ = dc.RevokeSession(context.Background(), st.SessionID)
+	// Persist the session on both paths (§4.2): it is the working admin
+	// credential afterwards — manual completion after a step failure is
+	// impossible without it.
+	if perr := saveSession(rt, st); perr != nil {
+		// A session that failed to persist would dangle with no local
+		// handle — revoke it best-effort so nothing lingers unrevocably.
+		revoked := false
+		if st.SessionID != "" {
+			dc := coreclient.New(s.Server)
+			dc.SetTimeout(flags.Timeout)
+			dc.APIToken = st.AccessToken
+			revoked = dc.RevokeSession(context.Background(), st.SessionID) == nil
+		}
+		if revoked {
+			fmt.Fprintf(os.Stderr, "warning: could not store credentials (%v) — the bootstrap session was revoked; re-run bootstrap with a fresh token\n", perr)
+		} else {
+			fmt.Fprintf(os.Stderr, "warning: could not store credentials (%v) — the bootstrap session has no local handle and was not revoked\n", perr)
+		}
+		if cerr == nil {
+			return perr
+		}
 	}
-	fmt.Fprintln(os.Stderr, "bootstrap complete; log in as your admin user: wftctl login")
+
+	if cerr != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", cerr)
+		fmt.Fprintln(os.Stderr, "\nRemaining bootstrap checklist:")
+		for i := done; i < len(bootstrapChecklist); i++ {
+			fmt.Fprintf(os.Stderr, "  %d. %s\n", i+1, bootstrapChecklist[i])
+		}
+		fmt.Fprintln(os.Stderr, "the admin session is stored — complete the remaining steps manually")
+		return exitErr(output.ExitError, fmt.Errorf("bootstrap checklist failed at step %d of %d", done+1, len(bootstrapChecklist)))
+	}
+
+	for _, line := range report {
+		fmt.Fprintf(os.Stderr, "  %s\n", line)
+	}
+	fmt.Fprintln(os.Stderr, "bootstrap complete; admin session stored — wftctl whoami to verify, wftctl logout to end it")
 	return nil
+}
+
+// runBootstrapChecklist executes the §7.5 first-run checklist with the PA
+// session: workspace default, project default in it, and the workspace-scoped
+// admin binding for the bootstrap admin (the PA session's own principal —
+// Core §7.5 mints subject bootstrap-admin). It returns the per-step report
+// and the count of completed steps (the failure index for the caller).
+func runBootstrapChecklist(ctx context.Context, c *coreclient.Client) ([]string, int, error) {
+	const wsName, projName = "default", "default"
+	report := make([]string, 0, 3)
+
+	if _, err := c.CreateWorkspace(ctx, wsName); err != nil {
+		if statusOf(err) != http.StatusConflict {
+			return report, 0, fmt.Errorf("create workspace %s: %w", wsName, err)
+		}
+		report = append(report, fmt.Sprintf("workspace %s: exists, adopting", wsName))
+	} else {
+		report = append(report, fmt.Sprintf("workspace %s: created", wsName))
+	}
+
+	if _, err := c.CreateProject(ctx, wsName, projName); err != nil {
+		if statusOf(err) != http.StatusConflict {
+			return report, 1, fmt.Errorf("create project %s in workspace %s: %w", projName, wsName, err)
+		}
+		report = append(report, fmt.Sprintf("project %s (workspace %s): exists, adopting", projName, wsName))
+	} else {
+		report = append(report, fmt.Sprintf("project %s (workspace %s): created", projName, wsName))
+	}
+
+	// The binding subject is the bootstrap admin itself: resolve its uuid
+	// from the PA session's own principal (Core requires a uuid subject).
+	w, err := c.Whoami(ctx)
+	if err != nil {
+		return report, 2, fmt.Errorf("resolve bootstrap admin subject: %w", err)
+	}
+	bindings, err := c.WorkspaceRoleBindings(ctx, wsName)
+	if err != nil {
+		return report, 2, fmt.Errorf("list role bindings in workspace %s: %w", wsName, err)
+	}
+	for _, b := range bindings {
+		if b.Scope == "workspace" && b.Role.Name == "admin" &&
+			b.Subject.Type == w.Principal.Type && b.Subject.ID == w.Principal.ID {
+			report = append(report, fmt.Sprintf("role binding admin for user:bootstrap-admin (workspace:%s): exists", wsName))
+			return report, 3, nil
+		}
+	}
+	if _, err := c.GrantWorkspaceRoleBinding(ctx, wsName, "admin", w.Principal.Type, w.Principal.ID); err != nil {
+		return report, 2, fmt.Errorf("grant role admin to user:bootstrap-admin in workspace %s: %w", wsName, err)
+	}
+	report = append(report, fmt.Sprintf("role binding admin for user:bootstrap-admin (workspace:%s): created", wsName))
+	return report, 3, nil
+}
+
+// statusOf extracts the HTTP status from a coreclient problem error
+// (0 when the error carries no problem body).
+func statusOf(err error) int {
+	var ce *coreclient.Error
+	if errors.As(err, &ce) && ce.Problem != nil {
+		return ce.Problem.Status
+	}
+	return 0
 }
 
 // stdinStat is a seam for tests.

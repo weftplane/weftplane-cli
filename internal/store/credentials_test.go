@@ -24,8 +24,13 @@ func TestPlaintextSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(*warns) != 1 || (*warns)[0] != PlaintextWarning {
+	if len(*warns) != 1 || (*warns)[0] != PlaintextWarning() {
 		t.Fatalf("warns = %v", *warns)
+	}
+	// The warning names the ACTUAL path (WEFTPLANE_HOME-resolved), not a
+	// hardcoded ~/.weftplane literal.
+	if home := os.Getenv("WEFTPLANE_HOME"); home != "" && !strings.Contains((*warns)[0], home) {
+		t.Fatalf("warning does not name the real credentials path %q: %v", home, (*warns)[0])
 	}
 	c, err := s.Load("prod")
 	if err != nil {

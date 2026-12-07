@@ -14,10 +14,19 @@ import (
 // KeyringService is the OS keyring service name (§4.2: service=wftctl).
 const KeyringService = "wftctl"
 
-// PlaintextWarning is the plaintext-store residual: printed on EVERY use of
-// the plaintext store — not suppressible by --quiet, --output json, or any
-// flag (§4.2).
-const PlaintextWarning = "warning: Weftplane credentials are stored UNENCRYPTED at ~/.weftplane/credentials (opted in via store: plaintext). Consider the OS keyring: wftctl config set store keyring"
+// PlaintextWarning renders the plaintext-store residual: printed on EVERY
+// use of the plaintext store — not suppressible by --quiet, --output json,
+// or any flag (§4.2). The path is the ACTUAL credentials location (Home()
+// honors WEFTPLANE_HOME), never a hardcoded literal.
+func PlaintextWarning() string {
+	path, err := CredentialsPath()
+	if err != nil {
+		// Unresolvable $HOME: name the default location — the warning must
+		// still print even when the real path cannot be derived.
+		path = filepath.Join("~", ".weftplane", "credentials")
+	}
+	return fmt.Sprintf("warning: Weftplane credentials are stored UNENCRYPTED at %s (opted in via store: plaintext). Consider the OS keyring: wftctl config set store keyring", path)
+}
 
 var (
 	// ErrNotFound is returned when the context has no stored credentials.
@@ -215,7 +224,7 @@ func (p *plaintextStore) Wipe(context string) error {
 
 func (p *plaintextStore) emitWarning() {
 	if p.warn != nil {
-		p.warn(PlaintextWarning)
+		p.warn(PlaintextWarning())
 	}
 }
 
