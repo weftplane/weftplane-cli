@@ -24,19 +24,33 @@ type stubIdP struct {
 	tokenCalls  int
 	authzBody   string
 	tokenBodies []string // consumed per token POST
+	scopes      []string // advertised scopes_supported; nil omits the field
+	deviceScope string   // scope the device authorization request carried
 }
 
 func newStubIdP(t *testing.T, authzBody string, tokenBodies ...string) *stubIdP {
-	p := &stubIdP{authzBody: authzBody, tokenBodies: tokenBodies}
+	return newStubIdPWithScopes(t, nil, authzBody, tokenBodies...)
+}
+
+func newStubIdPWithScopes(t *testing.T, scopes []string, authzBody string, tokenBodies ...string) *stubIdP {
+	p := &stubIdP{authzBody: authzBody, tokenBodies: tokenBodies, scopes: scopes}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{
+		doc := map[string]any{
 			"device_authorization_endpoint": p.srv.URL + "/device",
 			"token_endpoint":                p.srv.URL + "/token",
 			"authorization_endpoint":        p.srv.URL + "/authorize",
-		})
+		}
+		if p.scopes != nil {
+			doc["scopes_supported"] = p.scopes
+		}
+		json.NewEncoder(w).Encode(doc)
 	})
 	mux.HandleFunc("/device", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		p.mu.Lock()
+		p.deviceScope = r.FormValue("scope")
+		p.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, p.authzBody)
 	})
@@ -57,6 +71,26 @@ func newStubIdP(t *testing.T, authzBody string, tokenBodies ...string) *stubIdP 
 	p.srv = httptest.NewServer(mux)
 	t.Cleanup(p.srv.Close)
 	return p
+}
+
+func TestLoginScope(t *testing.T) {
+	cases := []struct {
+		name   string
+		scopes []string
+		want   string
+	}{
+		{"scopes not advertised", nil, "openid offline_access"},
+		{"groups not advertised", []string{"openid", "offline_access", "profile"}, "openid offline_access"},
+		{"groups advertised", []string{"openid", "offline_access", "groups"}, "openid offline_access groups"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := loginScope(&oidcDiscovery{ScopesSupported: tc.scopes})
+			if got != tc.want {
+				t.Fatalf("loginScope = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestDeviceFlowRefusesLongLivedCodes(t *testing.T) {
@@ -128,6 +162,39 @@ func TestDeviceFlowSlowDownBackoff(t *testing.T) {
 	}
 }
 
+func TestDeviceFlowScope(t *testing.T) {
+	cases := []struct {
+		name   string
+		scopes []string
+		want   string
+	}{
+		{"groups advertised", []string{"openid", "offline_access", "groups"}, "openid offline_access groups"},
+		{"groups not advertised", []string{"openid", "offline_access"}, "openid offline_access"},
+		{"scopes not advertised", nil, "openid offline_access"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newStubIdPWithScopes(t, tc.scopes,
+				`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+				`{"id_token":"x.y.z"}`)
+			old := deviceSleep
+			deviceSleep = func(time.Duration) {}
+			defer func() { deviceSleep = old }()
+
+			sb := newSyncBuffer()
+			if _, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example"); err != nil {
+				t.Fatal(err)
+			}
+			p.mu.Lock()
+			got := p.deviceScope
+			p.mu.Unlock()
+			if got != tc.want {
+				t.Fatalf("device authorization scope = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func fakeIDToken(nonce string) string {
 	payload, _ := json.Marshal(map[string]any{"nonce": nonce, "iss": "https://idp.example", "exp": time.Now().Add(time.Hour).Unix()})
 	return "hdr." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
@@ -196,6 +263,10 @@ func TestPKCEBrowserFlowEndToEnd(t *testing.T) {
 	if authorizeQS.Get("state") == "" || authorizeQS.Get("nonce") == "" {
 		t.Fatal("missing state/nonce")
 	}
+	// This issuer advertises no scopes_supported, so groups must not be requested.
+	if got := authorizeQS.Get("scope"); got != "openid offline_access" {
+		t.Fatalf("authorize scope = %q, want %q", got, "openid offline_access")
+	}
 	// GET the loopback callback with the code + correct state.
 	redirect := authorizeQS.Get("redirect_uri") + "?code=authcode-1&state=" + url.QueryEscape(authorizeQS.Get("state"))
 	resp, err := http.Get(redirect)
@@ -229,6 +300,49 @@ func waitAuthorizeURL(t *testing.T, sb *syncBuffer) string {
 	}
 	t.Fatal("authorize URL never printed")
 	return ""
+}
+
+func TestPKCEAuthorizeScopeWhenGroupsAdvertised(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			json.NewEncoder(w).Encode(map[string]any{
+				"authorization_endpoint": srv.URL + "/authorize",
+				"token_endpoint":         srv.URL + "/token",
+				"scopes_supported":       []string{"openid", "offline_access", "groups"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sb := newSyncBuffer()
+	done := make(chan struct{})
+	var flowErr error
+	go func() {
+		defer close(done)
+		_, flowErr = PKCELogin(context.Background(), srv.Client(), srv.URL, "wftctl", sb)
+	}()
+	authzURL := waitAuthorizeURL(t, sb)
+	u, err := url.Parse(authzURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("scope"); got != "openid offline_access groups" {
+		t.Fatalf("authorize scope = %q, want %q", got, "openid offline_access groups")
+	}
+	// Terminate the flow with a mismatched state; only the scope is under test.
+	resp, err := http.Get(u.Query().Get("redirect_uri") + "?code=authcode-1&state=tampered")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	<-done
+	if flowErr == nil || !strings.Contains(flowErr.Error(), "state mismatch") {
+		t.Fatalf("want state mismatch rejection, got %v", flowErr)
+	}
 }
 
 func TestPKCEStateMismatchRejected(t *testing.T) {

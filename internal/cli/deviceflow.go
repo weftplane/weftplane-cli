@@ -22,9 +22,24 @@ import (
 // OpenID Discovery): the CLI reads only the endpoints it calls — nothing is
 // reconstructed from parts (§6.1 uses the IdP's URLs exactly as returned).
 type oidcDiscovery struct {
-	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
-	TokenEndpoint               string `json:"token_endpoint"`
-	AuthorizationEndpoint       string `json:"authorization_endpoint"`
+	DeviceAuthorizationEndpoint string   `json:"device_authorization_endpoint"`
+	TokenEndpoint               string   `json:"token_endpoint"`
+	AuthorizationEndpoint       string   `json:"authorization_endpoint"`
+	ScopesSupported             []string `json:"scopes_supported"`
+}
+
+// loginScope returns the interactive-login scope. The groups scope is
+// requested only when the issuer advertises it: IdPs such as Dex (and
+// Keycloak configured with a groups client scope) emit group claims only
+// when it is asked for, and issuers without it must see an unchanged request.
+func loginScope(d *oidcDiscovery) string {
+	const base = "openid offline_access"
+	for _, s := range d.ScopesSupported {
+		if s == "groups" {
+			return base + " groups"
+		}
+	}
+	return base
 }
 
 func discover(ctx context.Context, httpc *http.Client, issuer string) (*oidcDiscovery, error) {
@@ -120,7 +135,7 @@ func DeviceFlow(ctx context.Context, httpc *http.Client, issuer, clientID string
 	if disc.DeviceAuthorizationEndpoint == "" {
 		return "", fmt.Errorf("issuer %s does not advertise device_authorization_endpoint", issuer)
 	}
-	form := url.Values{"client_id": {clientID}, "scope": {"openid offline_access"}}
+	form := url.Values{"client_id": {clientID}, "scope": {loginScope(disc)}}
 	resp, err := httpPostForm(ctx, httpc, disc.DeviceAuthorizationEndpoint, form)
 	if err != nil {
 		return "", err
@@ -278,7 +293,7 @@ func PKCELogin(ctx context.Context, httpc *http.Client, issuer, clientID string,
 	q.Set("response_type", "code")
 	q.Set("client_id", clientID)
 	q.Set("redirect_uri", redirectURI)
-	q.Set("scope", "openid offline_access")
+	q.Set("scope", loginScope(disc))
 	q.Set("state", state)
 	q.Set("nonce", nonce)
 	q.Set("code_challenge", challenge)
