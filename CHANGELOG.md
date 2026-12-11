@@ -1,5 +1,16 @@
 # weftplane-cli (wftctl) — changelog
 
+## 1.0.5 (2026-12-12)
+
+- `wftctl login` now requests the `groups` scope when the issuer's
+  discovery document advertises it in `scopes_supported`. IdPs that emit
+  group memberships only when asked (Dex, and Keycloak configured with a
+  `groups` client scope) now produce CLI sessions whose IdP group
+  bindings Core's RBAC can apply; both the device flow and the PKCE
+  loopback flow request the scope. Issuers that do not advertise it see
+  an unchanged request (`openid offline_access`). No other behavior
+  changes.
+
 ## v1.0.4 (2026-12-11)
 
 Compatibility fixes against Core 1.0.6 (no command-contract changes,
