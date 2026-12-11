@@ -99,6 +99,8 @@ func NewRoot() *cobra.Command {
 		newGetCmd(),
 		newDescribeCmd(),
 		newLogsCmd(),
+		newClusterCmd(),
+		newAgentCmd(),
 		newConfigCmd(),
 		newContextCmd(),
 		newCompletionCmd(),

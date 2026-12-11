@@ -296,7 +296,7 @@ func TestBootstrapLoginPersistsAdminSession(t *testing.T) {
 
 	swapStdin(t, "tok-abc\n")
 	done := captureStderr(t)
-	if err := runBootstrapLogin(rt, ""); err != nil {
+	if err := runBootstrapLogin(rt, "", "", false); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	out := done()
@@ -339,7 +339,7 @@ func TestBootstrapLoginPersistsOnChecklistFailure(t *testing.T) {
 
 	swapStdin(t, "tok-abc\n")
 	done := captureStderr(t)
-	err := runBootstrapLogin(rt, "")
+	err := runBootstrapLogin(rt, "", "", false)
 	out := done()
 	var ec *ExitCoder
 	if !errors.As(err, &ec) || ec.Code != output.ExitError {
@@ -368,7 +368,7 @@ func TestBootstrapLoginNoKeyringGuidance(t *testing.T) {
 
 	swapStdin(t, "tok-abc\n")
 	done := captureStderr(t)
-	err := runBootstrapLogin(rt, "")
+	err := runBootstrapLogin(rt, "", "", false)
 	_ = done()
 	if err == nil || !strings.Contains(err.Error(), "no OS keyring available") {
 		t.Fatalf("err = %v", err)
@@ -390,7 +390,7 @@ func TestBootstrapLoginRevokesWhenSaveFails(t *testing.T) {
 
 	swapStdin(t, "tok-abc\n")
 	done := captureStderr(t)
-	err := runBootstrapLogin(rt, "")
+	err := runBootstrapLogin(rt, "", "", false)
 	out := done()
 	var ec *ExitCoder
 	if !errors.As(err, &ec) || ec.Code != output.ExitError {
