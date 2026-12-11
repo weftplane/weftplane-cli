@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +58,10 @@ func planKubectl(t *testing.T) *[]kubectlCall {
 		switch {
 		case joined == "get nodes -o json":
 			return `{"items":[{"metadata":{"name":"cp-1","labels":{"node-role.kubernetes.io/control-plane":""}},"spec":{"podCIDR":"10.244.0.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.5"}]}}]}`, "", nil
+		case strings.HasPrefix(joined, "get namespace "):
+			return "namespace/" + strings.TrimPrefix(joined, "get namespace ") + "\n", "", nil
+		case strings.HasPrefix(joined, "create namespace "):
+			return "namespace/" + strings.TrimPrefix(joined, "create namespace ") + " created\n", "", nil
 		case strings.Contains(joined, "get pods"):
 			return `{"items":[{"spec":{"nodeName":"cp-1"}}]}`, "", nil
 		case strings.Contains(joined, "get secret weftplane-platform-ca"):
@@ -240,6 +245,60 @@ func TestClusterRegisterPrintSkipsStaging(t *testing.T) {
 	mustNotContain(t, stdout+stderr, oneTimeToken, "output")
 }
 
+// ensureNamespace runs immediately before staging, and --print must not
+// touch the target cluster's namespace at all.
+func TestClusterRegisterEnsuresNamespaceBeforeStaging(t *testing.T) {
+	t.Run("staging probes the namespace first", func(t *testing.T) {
+		dir := t.TempDir()
+		srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+			body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+		defer goldenEnv(t, dir, srv.URL)()
+		kube := planKubectl(t)
+		fakeHelm(t)
+
+		_, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--namespace", "wp-demo"})
+		if code != 0 {
+			t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+		}
+		nsIdx, applyIdx := -1, -1
+		for i, c := range *kube {
+			joined := strings.Join(c.Args, " ")
+			if joined == "get namespace wp-demo" {
+				nsIdx = i
+			}
+			if strings.Contains(joined, "apply -f -") && applyIdx < 0 {
+				applyIdx = i
+			}
+		}
+		if nsIdx < 0 {
+			t.Fatalf("ensureNamespace probe did not run: %+v", *kube)
+		}
+		if applyIdx < 0 || nsIdx > applyIdx {
+			t.Fatalf("namespace probe must precede staging: ns=%d apply=%d calls=%+v", nsIdx, applyIdx, *kube)
+		}
+	})
+
+	t.Run("--print does not touch the namespace", func(t *testing.T) {
+		dir := t.TempDir()
+		srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+			body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+		defer goldenEnv(t, dir, srv.URL)()
+		kube := planKubectl(t)
+		fakeHelm(t)
+
+		_, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--print"})
+		if code != 0 {
+			t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+		}
+		for _, c := range *kube {
+			joined := strings.Join(c.Args, " ")
+			if strings.Contains(joined, "namespace") || strings.Contains(joined, "apply -f -") {
+				t.Fatalf("--print touched the cluster: %v", c.Args)
+			}
+		}
+	})
+}
+
 func TestClusterRegisterPrintInstallConflict(t *testing.T) {
 	dir := t.TempDir()
 	hits := 0
@@ -310,7 +369,11 @@ func TestClusterRotateTokenStagesSecret(t *testing.T) {
 		body: `{"bootstrapToken":"` + oneTimeToken + `","expiresAt":"2027-01-10T00:00:00Z"}`})
 	defer goldenEnv(t, dir, srv.URL)()
 	kube := fakeKubectl(t, func(_ []byte, args []string) (string, string, error) {
-		if strings.Contains(strings.Join(args, " "), "apply -f -") {
+		joined := strings.Join(args, " ")
+		switch {
+		case joined == "get namespace wp-demo":
+			return "namespace/wp-demo\n", "", nil
+		case strings.Contains(joined, "apply -f -"):
 			return "applied\n", "", nil
 		}
 		return "", "unexpected", fmt.Errorf("unexpected")
@@ -324,30 +387,121 @@ func TestClusterRotateTokenStagesSecret(t *testing.T) {
 		t.Fatalf("stdout:\n%s", stdout)
 	}
 	mustNotContain(t, stdout+stderr, oneTimeToken, "output")
-	if len(*kube) != 1 {
-		t.Fatalf("kubectl calls = %d", len(*kube))
+	// The namespace probe runs before the Secret apply.
+	if len(*kube) != 2 || strings.Join((*kube)[0].Args, " ") != "get namespace wp-demo" || !strings.Contains(strings.Join((*kube)[1].Args, " "), "apply -f -") {
+		t.Fatalf("kubectl calls = %+v", *kube)
 	}
-	for _, a := range (*kube)[0].Args {
+	for _, a := range (*kube)[1].Args {
 		mustNotContain(t, a, oneTimeToken, "kubectl argv")
 	}
-	if !strings.Contains(string((*kube)[0].Stdin), base64.StdEncoding.EncodeToString([]byte(oneTimeToken))) {
+	if !strings.Contains(string((*kube)[1].Stdin), base64.StdEncoding.EncodeToString([]byte(oneTimeToken))) {
 		t.Fatal("apply stdin missing the base64 token")
 	}
+}
+
+// The namespace must be ready before the one-time token is minted: a failed
+// probe/create aborts with no rotate call, and the success path probes before
+// rotating and still stages afterwards.
+func TestClusterRotateTokenEnsuresNamespaceBeforeMinting(t *testing.T) {
+	t.Run("namespace failure skips rotate", func(t *testing.T) {
+		dir := t.TempDir()
+		var rotateHits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/clusters/prod:rotate-token" {
+				atomic.AddInt32(&rotateHits, 1)
+				fmt.Fprintf(w, `{"bootstrapToken":"`+oneTimeToken+`","expiresAt":"2027-01-10T00:00:00Z"}`)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		defer goldenEnv(t, dir, srv.URL)()
+		kube := fakeKubectl(t, func(_ []byte, args []string) (string, string, error) {
+			if strings.Join(args, " ") == "get namespace wp-demo" {
+				return "", `Error from server (Forbidden): namespaces "wp-demo" is forbidden`, fmt.Errorf("exit status 1")
+			}
+			return "", "unexpected", fmt.Errorf("unexpected")
+		})
+
+		_, stderr, errText, code := captureRunErr(t, []string{"cluster", "rotate-token", "prod", "--namespace", "wp-demo"})
+		if code == 0 {
+			t.Fatal("expected failure")
+		}
+		if got := atomic.LoadInt32(&rotateHits); got != 0 {
+			t.Fatalf("rotate-token was minted before the namespace check: %d call(s)", got)
+		}
+		if !strings.Contains(stderr+errText, "get namespace wp-demo") {
+			t.Fatalf("error lost the probe cause:\n%s\n%v", stderr, errText)
+		}
+		if len(*kube) != 1 || strings.Join((*kube)[0].Args, " ") != "get namespace wp-demo" {
+			t.Fatalf("kubectl calls = %+v", *kube)
+		}
+	})
+
+	t.Run("success probes namespace before rotate then stages", func(t *testing.T) {
+		dir := t.TempDir()
+		var rotateHits int32
+		var probedBeforeRotate bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/clusters/prod:rotate-token" {
+				atomic.AddInt32(&rotateHits, 1)
+				fmt.Fprintf(w, `{"bootstrapToken":"`+oneTimeToken+`","expiresAt":"2027-01-10T00:00:00Z"}`)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		defer goldenEnv(t, dir, srv.URL)()
+		kube := fakeKubectl(t, func(_ []byte, args []string) (string, string, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case joined == "get namespace wp-demo":
+				probedBeforeRotate = atomic.LoadInt32(&rotateHits) == 0
+				return "namespace/wp-demo\n", "", nil
+			case strings.Contains(joined, "apply -f -"):
+				return "applied\n", "", nil
+			}
+			return "", "unexpected", fmt.Errorf("unexpected")
+		})
+
+		stdout, stderr, code := captureRun(t, []string{"cluster", "rotate-token", "prod", "--namespace", "wp-demo"})
+		if code != 0 {
+			t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+		}
+		if !probedBeforeRotate {
+			t.Fatal("namespace probe ran after rotate-token was minted")
+		}
+		if got := atomic.LoadInt32(&rotateHits); got != 1 {
+			t.Fatalf("rotate-token calls = %d", got)
+		}
+		if len(*kube) != 2 || !strings.Contains(strings.Join((*kube)[1].Args, " "), "apply -f -") {
+			t.Fatalf("staging did not follow the rotate: %+v", *kube)
+		}
+		if !strings.Contains(stdout, "rotated bootstrap token for cluster prod and staged Secret wp-demo/weftplane-bootstrap") {
+			t.Fatalf("stdout:\n%s", stdout)
+		}
+		mustNotContain(t, stdout+stderr, oneTimeToken, "output")
+	})
 }
 
 func TestClusterList(t *testing.T) {
 	dir := t.TempDir()
 	srv := stubCore(t, route{method: "GET", prefix: "/v1/clusters", status: http.StatusOK,
-		body: `{"items":[{"id":"0191-a","name":"prod","status":"connected","agentVersion":"1.0.3","lastSeenAt":"2026-12-11T01:00:00Z","createdAt":"2026-12-10T00:00:00Z"}]}`})
+		body: `[{"id":"0191-a","name":"prod","status":"connected","lastSeen":"2026-12-11T01:00:00Z"},{"id":"0191-b","name":"idle","status":"unreachable","lastSeen":null}]`})
 	defer goldenEnv(t, dir, srv.URL)()
 
 	stdout, stderr, code := captureRun(t, []string{"cluster", "list"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
 	}
-	for _, want := range []string{"NAME", "prod", "connected", "1.0.3"} {
+	for _, want := range []string{"NAME", "STATUS", "LAST SEEN", "prod", "connected", "2026-12-11T01:00:00Z", "idle", "unreachable"} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	for _, phantom := range []string{"AGENT VERSION", "CREATED"} {
+		if strings.Contains(stdout, phantom) {
+			t.Fatalf("phantom %s column:\n%s", phantom, stdout)
 		}
 	}
 }
@@ -355,17 +509,20 @@ func TestClusterList(t *testing.T) {
 func TestAgentStatus(t *testing.T) {
 	dir := t.TempDir()
 	srv := stubCore(t, route{method: "GET", prefix: "/v1/clusters/prod", status: http.StatusOK,
-		body: `{"id":"0191-a","name":"prod","status":"connected","agentVersion":"1.0.3","lastSeenAt":"2026-12-11T01:00:00Z"}`})
+		body: `{"id":"0191-a","name":"prod","status":"connected","labels":{},"lastSeen":"2026-12-11T01:00:00Z","createdAt":"2026-12-10T00:00:00Z"}`})
 	defer goldenEnv(t, dir, srv.URL)()
 
 	stdout, stderr, code := captureRun(t, []string{"agent", "status", "--cluster", "prod"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
 	}
-	for _, want := range []string{"prod", "connected", "2026-12-11T01:00:00Z"} {
+	for _, want := range []string{"NAME", "STATUS", "LAST SEEN", "prod", "connected", "2026-12-11T01:00:00Z"} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("stdout missing %q:\n%s", want, stdout)
 		}
+	}
+	if strings.Contains(stdout, "AGENT VERSION") {
+		t.Fatalf("phantom agent-version column:\n%s", stdout)
 	}
 }
 
@@ -384,7 +541,7 @@ func TestAgentInstallWaitPollsUntilConnected(t *testing.T) {
 			if gets >= 2 {
 				status = "connected"
 			}
-			fmt.Fprintf(w, `{"id":"0191-cl","name":"prod","status":%q,"agentVersion":"1.0.3","lastSeenAt":"2026-12-11T01:00:00Z"}`, status)
+			fmt.Fprintf(w, `{"id":"0191-cl","name":"prod","status":%q,"lastSeen":"2026-12-11T01:00:00Z"}`, status)
 		default:
 			http.NotFound(w, r)
 		}
@@ -403,7 +560,7 @@ func TestAgentInstallWaitPollsUntilConnected(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
 	}
-	if !strings.Contains(stdout, "cluster prod connected") {
+	if !strings.Contains(stdout, "cluster prod connected (last seen 2026-12-11T01:00:00Z)") {
 		t.Fatalf("stdout:\n%s", stdout)
 	}
 	mustNotContain(t, stdout+stderr, oneTimeToken, "output")
@@ -414,9 +571,9 @@ func TestClusterIdentityVerbs(t *testing.T) {
 	const uid = "0191a2b3-c4d5-6e7f-8a9b-0c1d2e3f4a5b"
 	srv := stubCore(t,
 		route{method: "POST", prefix: "/v1/clusters/prod/identity_mappings", status: http.StatusCreated,
-			body: `{"clusterName":"prod","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"` + uid + `"}`},
+			body: `{"k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"` + uid + `","createdAt":"2026-12-11T00:00:00Z"}`},
 		route{method: "GET", prefix: "/v1/clusters/prod/identity_mappings", status: http.StatusOK,
-			body: `{"items":[{"clusterName":"prod","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"` + uid + `"},{"clusterName":"prod","k8sPrincipal":"system:anonymous","principalId":null}]}`},
+			body: `[{"k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"` + uid + `","createdAt":"2026-12-11T00:00:00Z"},{"k8sPrincipal":"system:anonymous","principalId":null,"createdAt":"2026-12-11T00:00:00Z"}]`},
 		route{method: "DELETE", prefix: "/v1/clusters/prod/identity_mappings/", status: http.StatusNoContent},
 	)
 	defer goldenEnv(t, dir, srv.URL)()
@@ -915,6 +1072,8 @@ func TestKubectlApplyStderrRedacted(t *testing.T) {
 		switch {
 		case joined == "get nodes -o json":
 			return `{"items":[{"metadata":{"name":"cp-1","labels":{"node-role.kubernetes.io/control-plane":""}},"spec":{"podCIDR":"10.244.0.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.5"}]}}]}`, "", nil
+		case strings.HasPrefix(joined, "get namespace "):
+			return "namespace/" + strings.TrimPrefix(joined, "get namespace ") + "\n", "", nil
 		case strings.Contains(joined, "get pods"):
 			return `{"items":[{"spec":{"nodeName":"cp-1"}}]}`, "", nil
 		case strings.Contains(joined, "get secret weftplane-platform-ca"):

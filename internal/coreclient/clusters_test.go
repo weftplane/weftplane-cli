@@ -80,7 +80,8 @@ func TestListClusters(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != PathClusters {
 			t.Fatalf("%s %s", r.Method, r.URL.Path)
 		}
-		_, _ = io.WriteString(w, `{"items":[{"id":"0191-a","name":"a","status":"connected","agentVersion":"1.0.3","lastSeenAt":"2026-12-11T01:00:00Z","createdAt":"2026-12-10T00:00:00Z"},{"id":"0191-b","name":"b","status":"unreachable","createdAt":"2026-12-10T00:00:00Z"}]}`)
+		// Core 1.0.6 serves a bare array; lastSeen is nullable.
+		_, _ = io.WriteString(w, `[{"id":"0191-a","name":"a","status":"connected","lastSeen":"2026-12-11T01:00:00Z"},{"id":"0191-b","name":"b","status":"unreachable","lastSeen":null}]`)
 	}))
 	defer srv.Close()
 
@@ -88,7 +89,7 @@ func TestListClusters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Items) != 2 || list.Items[0].Name != "a" || list.Items[0].AgentVersion != "1.0.3" || list.Items[1].Status != "unreachable" {
+	if len(list.Items) != 2 || list.Items[0].Name != "a" || list.Items[0].Status != "connected" || list.Items[0].LastSeenAt != "2026-12-11T01:00:00Z" || list.Items[1].Status != "unreachable" || list.Items[1].LastSeenAt != "" {
 		t.Fatalf("list = %+v", list)
 	}
 }
@@ -98,7 +99,9 @@ func TestGetCluster(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/clusters/prod-west" {
 			t.Fatalf("%s %s", r.Method, r.URL.Path)
 		}
-		_, _ = io.WriteString(w, `{"id":"0191-cl","name":"prod-west","status":"connected","agentVersion":"1.0.3","lastSeenAt":"2026-12-11T01:00:00Z","lastAckedRevision":42}`)
+		// Detail adds labels/createdAt; lastSeen is nullable and there is no
+		// agentVersion field.
+		_, _ = io.WriteString(w, `{"id":"0191-cl","name":"prod-west","status":"connected","labels":{"env":"prod"},"lastSeen":"2026-12-11T01:00:00Z","createdAt":"2026-12-10T00:00:00Z"}`)
 	}))
 	defer srv.Close()
 
@@ -106,7 +109,7 @@ func TestGetCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Name != "prod-west" || got.Status != "connected" || got.LastAckedRevision != 42 || got.LastSeenAt == "" {
+	if got.Name != "prod-west" || got.Status != "connected" || got.LastSeenAt != "2026-12-11T01:00:00Z" || got.CreatedAt == "" || got.Labels["env"] != "prod" {
 		t.Fatalf("got = %+v", got)
 	}
 }
@@ -148,7 +151,8 @@ func TestListIdentityMappings(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/clusters/prod-west/identity_mappings" {
 			t.Fatalf("%s %s", r.Method, r.URL.Path)
 		}
-		_, _ = io.WriteString(w, `{"items":[{"clusterName":"prod-west","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"0191-usr","createdBy":"0191-admin"},{"clusterName":"prod-west","k8sPrincipal":"system:anonymous","principalId":null}]}`)
+		// Core 1.0.6 serves a bare array; principalId is nullable (deny row).
+		_, _ = io.WriteString(w, `[{"k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"0191-usr","createdAt":"2026-12-11T00:00:00Z"},{"k8sPrincipal":"system:anonymous","principalId":null,"createdAt":"2026-12-11T00:00:00Z"}]`)
 	}))
 	defer srv.Close()
 
@@ -180,7 +184,7 @@ func TestCreateIdentityMapping(t *testing.T) {
 			t.Fatalf("body = %v", body)
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{"clusterName":"prod-west","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"0191-usr","createdBy":"0191-admin","createdAt":"2026-12-11T00:00:00Z"}`)
+		_, _ = io.WriteString(w, `{"k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"0191-usr","createdAt":"2026-12-11T00:00:00Z"}`)
 	}))
 	defer srv.Close()
 
@@ -238,7 +242,7 @@ func TestClustersAuthHeader(t *testing.T) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Errorf("missing bearer auth: %q", r.Header.Get("Authorization"))
 		}
-		_, _ = io.WriteString(w, `{"items":[]}`)
+		_, _ = io.WriteString(w, `[]`)
 	}))
 	defer srv.Close()
 
