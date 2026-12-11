@@ -64,6 +64,27 @@ func runKubectl(kubeconfig string, stdin []byte, args ...string) ([]byte, error)
 	return out, nil
 }
 
+// ensureNamespace makes the agent install namespace exist before staging the
+// bootstrap material. `kubectl get namespace` is the existence probe: only a
+// NotFound falls through to a create (a racing AlreadyExists is success);
+// any other probe failure keeps its real cause.
+func ensureNamespace(kubeconfig, namespace string) error {
+	if _, err := runKubectl(kubeconfig, nil, "get", "namespace", namespace); err != nil {
+		low := strings.ToLower(err.Error())
+		if !strings.Contains(low, "notfound") && !strings.Contains(low, "not found") {
+			return fmt.Errorf("get namespace %s: %w", namespace, err)
+		}
+		if _, err := runKubectl(kubeconfig, nil, "create", "namespace", namespace); err != nil {
+			low := strings.ToLower(err.Error())
+			if strings.Contains(low, "alreadyexists") || strings.Contains(low, "already exists") {
+				return nil
+			}
+			return fmt.Errorf("create namespace %s: %w", namespace, err)
+		}
+	}
+	return nil
+}
+
 // kubeSecret is the `kubectl get secret -o json` shape (data values are
 // base64 in the API).
 type kubeSecret struct {

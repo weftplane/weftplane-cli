@@ -185,9 +185,9 @@ func runClusterList(rt *Runtime) error {
 		return PrintProblem(rt, err)
 	}
 	return output.EmitResult(rt.Out, func(w io.Writer) error {
-		t := &output.Table{Headers: []string{"NAME", "STATUS", "LAST SEEN", "AGENT VERSION", "CREATED"}}
+		t := &output.Table{Headers: []string{"NAME", "STATUS", "LAST SEEN"}}
 		for _, c := range list.Items {
-			t.Rows = append(t.Rows, []string{c.Name, c.Status, c.LastSeenAt, c.AgentVersion, c.CreatedAt})
+			t.Rows = append(t.Rows, []string{c.Name, c.Status, c.LastSeenAt})
 		}
 		return t.WriteTo(rt.Out, w)
 	}, list)
@@ -252,6 +252,11 @@ func runClusterRotateToken(rt *Runtime, name, namespace, secretName, kubeconfig 
 		return err
 	}
 	if _, err := requireCredentials(rt); err != nil {
+		return err
+	}
+	// Ensure the namespace before minting: a kubeconfig/namespace failure
+	// here must not discard the freshly rotated one-time token.
+	if err := ensureNamespace(kubeconfig, namespace); err != nil {
 		return err
 	}
 	rot, err := rt.Client.RotateClusterToken(context.Background(), name)
@@ -401,8 +406,8 @@ func runAgentStatus(rt *Runtime, clusterName string) error {
 		return PrintProblem(rt, err)
 	}
 	return output.EmitResult(rt.Out, func(w io.Writer) error {
-		t := &output.Table{Headers: []string{"NAME", "STATUS", "LAST SEEN", "AGENT VERSION"}}
-		t.Rows = append(t.Rows, []string{cl.Name, cl.Status, cl.LastSeenAt, cl.AgentVersion})
+		t := &output.Table{Headers: []string{"NAME", "STATUS", "LAST SEEN"}}
+		t.Rows = append(t.Rows, []string{cl.Name, cl.Status, cl.LastSeenAt})
 		return t.WriteTo(rt.Out, w)
 	}, cl)
 }
@@ -491,7 +496,7 @@ func runClusterMapIdentity(rt *Runtime, cluster, principal, userID string) error
 	if err != nil {
 		return PrintProblem(rt, err)
 	}
-	fmt.Fprintf(rt.Out.Out, "mapped %s -> user %s on cluster %s\n", m.K8sPrincipal, userID, m.ClusterName)
+	fmt.Fprintf(rt.Out.Out, "mapped %s -> user %s on cluster %s\n", m.K8sPrincipal, userID, cluster)
 	return nil
 }
 
@@ -595,6 +600,9 @@ func finishClusterInstall(rt *Runtime, reg *coreclient.ClusterRegistered, name s
 
 	staged := false
 	if !o.Print {
+		if err := ensureNamespace(o.Kubeconfig, o.Namespace); err != nil {
+			return stagingFailure(name, o, err)
+		}
 		if err := stageBootstrapSecret(o.Kubeconfig, o.Namespace, o.SecretName, reg.BootstrapToken); err != nil {
 			return stagingFailure(name, o, err)
 		}
@@ -976,7 +984,11 @@ func waitForClusterConnected(rt *Runtime, name string, timeout time.Duration) er
 			return PrintProblem(rt, err)
 		}
 		if cl.Status == "connected" {
-			fmt.Fprintf(rt.Out.Out, "cluster %s connected (agent %s, last seen %s)\n", name, cl.AgentVersion, cl.LastSeenAt)
+			if cl.LastSeenAt != "" {
+				fmt.Fprintf(rt.Out.Out, "cluster %s connected (last seen %s)\n", name, cl.LastSeenAt)
+			} else {
+				fmt.Fprintf(rt.Out.Out, "cluster %s connected\n", name)
+			}
 			return nil
 		}
 		if !nowFunc().Before(deadline) {

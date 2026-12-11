@@ -1,5 +1,34 @@
 # weftplane-cli (wftctl) — changelog
 
+## v1.0.4 (2026-12-11)
+
+Compatibility fixes against Core 1.0.6 (no command-contract changes,
+`c10-v1`).
+
+## Fixed
+
+- `cluster list` and `cluster identities` decode the bare JSON arrays
+  Core serves for `GET /v1/clusters` and
+  `GET /v1/clusters/{name}/identity_mappings`; both previously failed
+  with `cannot unmarshal array into Go value of type
+  coreclient.ClusterList/IdentityMappingList`.
+- `cluster register` (with and without `--install`) and
+  `cluster rotate-token` create the agent namespace when it does not
+  exist, instead of failing the bootstrap Secret apply with
+  `namespaces "<ns>" not found`. The rotate path checks the namespace
+  before minting a replacement one-time token, so a kubeconfig failure
+  does not discard it. `--print` still writes nothing to the target
+  cluster.
+- Cluster tables read the `lastSeen` field Core actually returns. The
+  phantom `AGENT VERSION` and `CREATED` columns (Core's list rows expose
+  neither `agentVersion` nor `createdAt`) are gone, and
+  `agent install --wait` reports the last-seen timestamp.
+- `context set` now makes a newly created context current even when
+  another context was already selected, so the documented `context set`
+  → `login` sequence targets the server just configured; the switch is
+  announced on stdout. Updating an existing context still leaves the
+  current selection unchanged. An empty context name is rejected.
+
 ## v1.0.1 (2026-12-05)
 
 Republish of the `wftctl` binaries from the consolidated post-GA `main`,

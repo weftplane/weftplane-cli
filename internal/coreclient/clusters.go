@@ -39,19 +39,21 @@ type ClusterRegistered struct {
 }
 
 // ClusterSummary is one cluster row (Core clusterSummary): registry state
-// plus the agent connection facts surfaced by list/status.
+// plus the agent connection facts surfaced by list/status. Core's list
+// response is a bare array whose rows carry id/name/status/lastSeen (lastSeen
+// is nullable); detail adds labels/createdAt.
 type ClusterSummary struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Status            string         `json:"status"`
-	Labels            map[string]any `json:"labels,omitempty"`
-	AgentVersion      string         `json:"agentVersion,omitempty"`
-	LastSeenAt        string         `json:"lastSeenAt,omitempty"`
-	LastAckedRevision int64          `json:"lastAckedRevision,omitempty"`
-	CreatedAt         string         `json:"createdAt,omitempty"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Status     string         `json:"status"`
+	Labels     map[string]any `json:"labels,omitempty"`
+	LastSeenAt string         `json:"lastSeen"`
+	CreatedAt  string         `json:"createdAt,omitempty"`
 }
 
-// ClusterList is the cursor envelope for GET /v1/clusters.
+// ClusterList is the envelope the CLI exposes for GET /v1/clusters. Core
+// serves a bare JSON array (no cursor envelope), so ListClusters wraps the
+// decoded rows here to keep callers on .Items.
 type ClusterList struct {
 	Items      []ClusterSummary `json:"items"`
 	NextCursor string           `json:"nextCursor,omitempty"`
@@ -74,7 +76,9 @@ type IdentityMapping struct {
 	CreatedAt    string  `json:"createdAt,omitempty"`
 }
 
-// IdentityMappingList is the identity-mapping collection envelope.
+// IdentityMappingList is the envelope the CLI exposes for the mapping
+// collection. Core serves a bare JSON array, so ListIdentityMappings wraps
+// the decoded rows here to keep callers on .Items.
 type IdentityMappingList struct {
 	Items      []IdentityMapping `json:"items"`
 	NextCursor string            `json:"nextCursor,omitempty"`
@@ -104,11 +108,11 @@ func (c *Client) ListClusters(ctx context.Context) (*ClusterList, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out ClusterList
-	if err := res.DecodeJSON(&out); err != nil {
+	var rows []ClusterSummary
+	if err := res.DecodeJSON(&rows); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return &ClusterList{Items: rows}, nil
 }
 
 // GetCluster reads one cluster by name (GET /v1/clusters/{name}).
@@ -151,11 +155,11 @@ func (c *Client) ListIdentityMappings(ctx context.Context, cluster string) (*Ide
 	if err != nil {
 		return nil, err
 	}
-	var out IdentityMappingList
-	if err := res.DecodeJSON(&out); err != nil {
+	var rows []IdentityMapping
+	if err := res.DecodeJSON(&rows); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return &IdentityMappingList{Items: rows}, nil
 }
 
 // CreateIdentityMapping maps a raw k8s principal to a platform user UUID.

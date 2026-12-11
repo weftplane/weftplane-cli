@@ -224,10 +224,13 @@ func newContextCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return Run(func(rt *Runtime) error {
 				name := args[0]
+				if strings.TrimSpace(name) == "" {
+					return exitErr(output.ExitError, errors.New("context name must not be empty (pass a name: wftctl context set <name> server=…)"))
+				}
 				if name != store.SanitizeContextName(name) {
 					return exitErr(output.ExitError, fmt.Errorf("context name %q contains path-hostile characters", name))
 				}
-				ctx := rt.Config.Contexts[name]
+				ctx, existed := rt.Config.Contexts[name]
 				if ctx.Store == "" {
 					ctx.Store = "keyring"
 				}
@@ -255,10 +258,19 @@ func newContextCmd() *cobra.Command {
 					}
 				}
 				rt.Config.Contexts[name] = ctx
-				if rt.Config.CurrentContext == "" {
+				// Creating a context makes it current so a following
+				// `login` targets the server just configured; updating an
+				// existing context leaves the current selection alone.
+				if !existed || rt.Config.CurrentContext == "" {
 					rt.Config.CurrentContext = name
 				}
-				return rt.Config.Save()
+				if err := rt.Config.Save(); err != nil {
+					return err
+				}
+				if !existed {
+					fmt.Fprintf(rt.Out.Out, "current context is now %s\n", name)
+				}
+				return nil
 			})
 		},
 	}
