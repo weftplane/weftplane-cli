@@ -22,6 +22,20 @@ func tokenPrefix(tok string) string {
 	return tok[:store.PrefixLen] + "…"
 }
 
+// updateConfig loads config.yaml fresh, applies mutate, and saves — the safe
+// path for verbs that must not clobber concurrent edits to an already-loaded
+// Config.
+func updateConfig(mutate func(*store.Config) error) error {
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if err := mutate(cfg); err != nil {
+		return err
+	}
+	return cfg.Save()
+}
+
 func newConfigCmd() *cobra.Command {
 	c := &cobra.Command{Use: "config", Short: "View or edit the effective configuration"}
 

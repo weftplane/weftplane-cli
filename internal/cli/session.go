@@ -36,8 +36,11 @@ func newLoginCmd() *cobra.Command {
 	var (
 		browser        bool
 		bootstrapToken bool
+		fromCluster    bool
 		issuer         string
 		printCode      bool
+		namespace      string
+		kubeconfig     string
 	)
 	cmd := &cobra.Command{
 		Use:   "login",
@@ -50,31 +53,110 @@ refused at > 900 s, plaintext-store warning on every use).
 
 --browser: authorization-code + PKCE S256 over a loopback-ephemeral redirect
 (same-machine UX). --bootstrap-token: first-run platform-admin bootstrap —
-the token is read from stdin or prompt, never argv.`,
+the token is read from stdin or prompt, never argv. --from-cluster: the
+same bootstrap login, but the one-time token is read from the platform's
+weftplane-core-bootstrap Secret via kubectl (never printed). Use exactly
+one token source.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return Run(func(rt *Runtime) error {
 				if err := requireServer(rt); err != nil {
 					return err
 				}
+				if fromCluster && bootstrapToken {
+					return exitErr(output.ExitError, errors.New("use exactly one token source: --from-cluster or --bootstrap-token/stdin"))
+				}
+				if fromCluster && (browser || printCode) {
+					return exitErr(output.ExitError, errors.New("--from-cluster cannot be combined with --browser/--print-code (bootstrap tokens do not use an IdP)"))
+				}
+				// Auto-create the context when a server was supplied by flag/env
+				// and no context exists yet; never disturb existing contexts.
+				if err := ensureLoginContext(rt); err != nil {
+					return err
+				}
 				return runLogin(rt, loginOpts{
-					browser: browser, bootstrap: bootstrapToken,
+					browser: browser, bootstrap: bootstrapToken, fromCluster: fromCluster,
 					issuer: issuer, printCode: printCode,
+					namespace: namespace, kubeconfig: kubeconfig,
 				})
 			})
 		},
 	}
 	cmd.Flags().BoolVar(&browser, "browser", false, "authorize via browser + PKCE loopback instead of device flow")
 	cmd.Flags().BoolVar(&bootstrapToken, "bootstrap-token", false, "first-run admin bootstrap; the token is read from stdin or prompt (never argv)")
+	cmd.Flags().BoolVar(&fromCluster, "from-cluster", false, "read the bootstrap token from the weftplane-core-bootstrap Secret via kubectl (never printed)")
+	cmd.Flags().StringVar(&namespace, "namespace", "weftplane-system", "namespace holding the weftplane-core-bootstrap Secret (--from-cluster)")
+	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig path for kubectl (--from-cluster)")
 	cmd.Flags().StringVar(&issuer, "issuer", "", "override the context's OIDC issuer")
 	cmd.Flags().BoolVar(&printCode, "print-code", false, "print the device approval screen without opening a browser (SSH/headless)")
 	return cmd
 }
 
 type loginOpts struct {
-	browser   bool
-	bootstrap bool
-	issuer    string
-	printCode bool
+	browser     bool
+	bootstrap   bool
+	fromCluster bool
+	issuer      string
+	printCode   bool
+	namespace   string
+	kubeconfig  string
+}
+
+// ensureLoginContext creates the context named by --context (default
+// "default") when --server or WEFTPLANE_SERVER supplied a server and no such
+// context exists. Existing contexts are never modified. It also normalizes
+// an empty resolved context name to "default" so the session persists under a
+// real context instead of the empty string.
+func ensureLoginContext(rt *Runtime) error {
+	if flags.Server == "" && os.Getenv("WEFTPLANE_SERVER") == "" {
+		return nil
+	}
+	name := rt.Settings.Context
+	if name == "" {
+		switch {
+		case flags.ContextName != "":
+			name = flags.ContextName
+		case os.Getenv("WEFTPLANE_CONTEXT") != "":
+			name = os.Getenv("WEFTPLANE_CONTEXT")
+		default:
+			name = "default"
+		}
+	}
+	if ctx, ok := rt.Config.Contexts[name]; ok {
+		// Never store credentials for server B under a context that points at
+		// server A: the session would be silently mislabeled and later
+		// refreshes would target the wrong Core.
+		if srv := rt.Settings.Server; srv != "" && ctx.Server != srv {
+			return exitErr(output.ExitError, fmt.Errorf("context %q already points at %q, not %q — create a new context instead: wftctl context set <new-name> server=%s && wftctl login --context <new-name>", name, ctx.Server, srv, srv))
+		}
+		rt.Settings.Context = name
+		return nil
+	}
+	srv := rt.Settings.Server
+	if srv == "" {
+		return nil
+	}
+	ctx := store.Context{Server: srv, Workspace: "default", Store: "keyring"}
+	if err := updateConfig(func(cfg *store.Config) error {
+		if _, ok := cfg.Contexts[name]; ok {
+			return nil
+		}
+		cfg.Contexts[name] = ctx
+		if cfg.CurrentContext == "" {
+			cfg.CurrentContext = name
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	rt.Config.Contexts[name] = ctx
+	if rt.Config.CurrentContext == "" {
+		rt.Config.CurrentContext = name
+	}
+	rt.Settings.Context = name
+	if rt.Settings.Workspace == "" {
+		rt.Settings.Workspace = "default"
+	}
+	return nil
 }
 
 func runLogin(rt *Runtime, o loginOpts) error {
@@ -86,8 +168,16 @@ func runLogin(rt *Runtime, o loginOpts) error {
 
 	// Bootstrap login needs no issuer: the one-time token is the credential —
 	// issuer is the device/PKCE flows' requirement.
-	if o.bootstrap {
-		return runBootstrapLogin(rt, iss)
+	if o.bootstrap || o.fromCluster {
+		token := ""
+		if o.fromCluster {
+			t, err := bootstrapTokenFromCluster(o.kubeconfig, o.namespace)
+			if err != nil {
+				return err
+			}
+			token = t
+		}
+		return runBootstrapLogin(rt, iss, token, o.fromCluster)
 	}
 
 	if iss == "" {
@@ -177,12 +267,14 @@ func saveSession(rt *Runtime, st *coreclient.SessionTokens) error {
 	return nil
 }
 
-// bootstrapChecklist is the §7.5 first-run checklist as the equivalent
-// manual commands, printed for manual completion when a step fails.
+// bootstrapChecklist is the §7.5 first-run checklist as equivalent REST
+// calls, printed for manual completion when a step fails. The CLI has no
+// `iam` verb group; the Core routes below are the authoritative surface
+// (design-core §5.2), or use the Console.
 var bootstrapChecklist = []string{
-	"wftctl iam workspaces create default            (platform scope)",
-	"wftctl iam projects create default --workspace default",
-	"wftctl iam bindings grant --role admin --subject user:bootstrap-admin --scope workspace:default",
+	`create workspace: curl -fsS -X POST "$WEFTPLANE_SERVER/v1/workspaces" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"default"}'`,
+	`create project: curl -fsS -X POST "$WEFTPLANE_SERVER/v1/workspaces/default/projects" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"default"}'`,
+	`grant admin: curl -fsS -X POST "$WEFTPLANE_SERVER/v1/workspaces/default/role_bindings" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"scope":"workspace","role":{"name":"admin"},"subject":{"type":"user","id":"<user-uuid>"}}'`,
 }
 
 // runBootstrapLogin implements the bootstrap-token login (§6.1): token via
@@ -195,21 +287,38 @@ var bootstrapChecklist = []string{
 // session is still persisted so the remaining steps stay completable
 // manually; a persistence failure revokes the session best-effort — it
 // would otherwise dangle with no local handle.
-func runBootstrapLogin(rt *Runtime, iss string) error {
-	fmt.Fprintln(os.Stderr, "Bootstrap login: paste the bootstrap token (input not echoed):")
-	token, err := readSecret(rt)
-	if err != nil {
-		return err
+func runBootstrapLogin(rt *Runtime, iss, token string, fromCluster bool) error {
+	if !fromCluster {
+		fmt.Fprintln(os.Stderr, "Bootstrap login: paste the bootstrap token (input not echoed):")
+		t, err := readSecret(rt)
+		if err != nil {
+			return err
+		}
+		token = strings.TrimSpace(t)
 	}
-	token = strings.TrimSpace(token)
 	if token == "" {
 		return exitErr(output.ExitError, fmt.Errorf("no bootstrap token provided"))
+	}
+	// The platform bootstrap token is single-use: if the credential store
+	// cannot persist the resulting session, fail BEFORE redemption rather
+	// than burn the token and dangle an unstorable session.
+	if rt.Store != nil && rt.Settings.Store == "keyring" {
+		if _, err := rt.Store.Load(rt.Settings.Context); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return exitErr(output.ExitError, fmt.Errorf("credential store unavailable (%v) — the bootstrap token is single-use and would be consumed before the session could be stored; opt in to the plaintext store (wftctl config set store plaintext) or fix the OS keyring, then retry with a fresh token", err))
+		}
 	}
 	s := rt.Settings
 	c := coreclient.New(s.Server)
 	c.SetTimeout(flags.Timeout)
 	st, err := c.BootstrapSession(context.Background(), token)
 	if err != nil {
+		if statusOf(err) == http.StatusUnauthorized {
+			// Keep the problem+json rendering (it carries the request id) and
+			// add the actionable token-path guidance (§6.1/§7.5).
+			perr := PrintProblem(rt, err)
+			fmt.Fprintln(os.Stderr, "the bootstrap token is invalid, expired, or already redeemed (for example by the Console) — platform bootstrap tokens are single-use and cannot be re-minted with :rotate-token (that mints an agent token); re-mint via GitOps (core.bootstrap.existingSecret with a fresh wfp_boot_… value, then roll Core) or log in with OIDC/browser")
+			return perr
+		}
 		return PrintProblem(rt, err)
 	}
 	// Execute the §7.5 checklist with the PA session. Every step is
@@ -240,6 +349,13 @@ func runBootstrapLogin(rt *Runtime, iss string) error {
 		if cerr == nil {
 			return perr
 		}
+	}
+
+	// The bootstrap checklist guarantees workspace default exists once step 1
+	// completed; record it as the context's workspace when unset so later
+	// verbs resolve without --workspace.
+	if done >= 1 {
+		persistDefaultWorkspace(rt)
 	}
 
 	if cerr != nil {
@@ -308,6 +424,33 @@ func runBootstrapChecklist(ctx context.Context, c *coreclient.Client) ([]string,
 	}
 	report = append(report, fmt.Sprintf("role binding admin for user:bootstrap-admin (workspace:%s): created", wsName))
 	return report, 3, nil
+}
+
+// persistDefaultWorkspace writes workspace "default" into the current
+// context when the context has none. A config-write failure is a warning,
+// not a login failure — the session is already stored.
+func persistDefaultWorkspace(rt *Runtime) {
+	if rt.Settings.Workspace != "" {
+		return
+	}
+	name := rt.Settings.Context
+	if name == "" {
+		return
+	}
+	err := updateConfig(func(cfg *store.Config) error {
+		ctx, ok := cfg.Contexts[name]
+		if !ok || ctx.Workspace != "" {
+			return nil
+		}
+		ctx.Workspace = "default"
+		cfg.Contexts[name] = ctx
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not record workspace default in config: %v\n", err)
+		return
+	}
+	rt.Settings.Workspace = "default"
 }
 
 // statusOf extracts the HTTP status from a coreclient problem error
