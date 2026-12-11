@@ -65,6 +65,9 @@ one token source.`,
 				if fromCluster && bootstrapToken {
 					return exitErr(output.ExitError, errors.New("use exactly one token source: --from-cluster or --bootstrap-token/stdin"))
 				}
+				if fromCluster && (browser || printCode) {
+					return exitErr(output.ExitError, errors.New("--from-cluster cannot be combined with --browser/--print-code (bootstrap tokens do not use an IdP)"))
+				}
 				// Auto-create the context when a server was supplied by flag/env
 				// and no context exists yet; never disturb existing contexts.
 				if err := ensureLoginContext(rt); err != nil {
@@ -118,7 +121,13 @@ func ensureLoginContext(rt *Runtime) error {
 			name = "default"
 		}
 	}
-	if _, ok := rt.Config.Contexts[name]; ok {
+	if ctx, ok := rt.Config.Contexts[name]; ok {
+		// Never store credentials for server B under a context that points at
+		// server A: the session would be silently mislabeled and later
+		// refreshes would target the wrong Core.
+		if srv := rt.Settings.Server; srv != "" && ctx.Server != srv {
+			return exitErr(output.ExitError, fmt.Errorf("context %q already points at %q, not %q — create a new context instead: wftctl context set <new-name> server=%s && wftctl login --context <new-name>", name, ctx.Server, srv, srv))
+		}
 		rt.Settings.Context = name
 		return nil
 	}
@@ -290,6 +299,14 @@ func runBootstrapLogin(rt *Runtime, iss, token string, fromCluster bool) error {
 	if token == "" {
 		return exitErr(output.ExitError, fmt.Errorf("no bootstrap token provided"))
 	}
+	// The platform bootstrap token is single-use: if the credential store
+	// cannot persist the resulting session, fail BEFORE redemption rather
+	// than burn the token and dangle an unstorable session.
+	if rt.Store != nil && rt.Settings.Store == "keyring" {
+		if _, err := rt.Store.Load(rt.Settings.Context); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return exitErr(output.ExitError, fmt.Errorf("credential store unavailable (%v) — the bootstrap token is single-use and would be consumed before the session could be stored; opt in to the plaintext store (wftctl config set store plaintext) or fix the OS keyring, then retry with a fresh token", err))
+		}
+	}
 	s := rt.Settings
 	c := coreclient.New(s.Server)
 	c.SetTimeout(flags.Timeout)
@@ -299,7 +316,7 @@ func runBootstrapLogin(rt *Runtime, iss, token string, fromCluster bool) error {
 			// Keep the problem+json rendering (it carries the request id) and
 			// add the actionable token-path guidance (§6.1/§7.5).
 			perr := PrintProblem(rt, err)
-			fmt.Fprintln(os.Stderr, "the bootstrap token is invalid, expired, or already redeemed (for example by the Console) — use exactly one token path; rotate a fresh token (Console cluster page or POST /v1/clusters/{name}:rotate-token)")
+			fmt.Fprintln(os.Stderr, "the bootstrap token is invalid, expired, or already redeemed (for example by the Console) — platform bootstrap tokens are single-use and cannot be re-minted with :rotate-token (that mints an agent token); re-mint via GitOps (core.bootstrap.existingSecret with a fresh wfp_boot_… value, then roll Core) or log in with OIDC/browser")
 			return perr
 		}
 		return PrintProblem(rt, err)

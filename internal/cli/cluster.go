@@ -13,9 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -42,19 +44,26 @@ var helmLookPath = exec.LookPath
 // clusterInstallOpts is the shared install-plan input for `cluster register`
 // and `agent install`.
 type clusterInstallOpts struct {
-	Kubeconfig        string
-	Namespace         string
-	SecretName        string
-	PlatformNamespace string
-	HubEndpoint       string
-	APIServerCIDR     string
-	APIServerPort     int
-	HubCIDR           string
-	StorageClass      string
-	Labels            []string
-	Print             bool
-	Install           bool
+	Kubeconfig            string
+	PlatformKubeconfig    string
+	Namespace             string
+	SecretName            string
+	PlatformNamespace     string
+	HubEndpoint           string
+	APIServerCIDR         string
+	APIServerPort         int
+	HubCIDR               string
+	StorageClass          string
+	ChartVersion          string
+	RolebindingNamespaces []string
+	Labels                []string
+	Print                 bool
+	Install               bool
 }
+
+// uuidRe matches a canonical UUID; Core's user subject is a UUID, so a typo
+// should fail locally instead of at the API.
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func newClusterCmd() *cobra.Command {
 	c := &cobra.Command{Use: "cluster", Short: "Register and manage workload clusters"}
@@ -77,15 +86,18 @@ func newAgentCmd() *cobra.Command {
 }
 
 func addInstallFlags(cmd *cobra.Command, o *clusterInstallOpts, withInstall bool) {
-	cmd.Flags().StringVar(&o.Kubeconfig, "kubeconfig", "", "kubeconfig path for the target cluster (kubectl default otherwise)")
+	cmd.Flags().StringVar(&o.Kubeconfig, "kubeconfig", "", "kubeconfig path for the target cluster (kubectl default otherwise); also passed to helm")
+	cmd.Flags().StringVar(&o.PlatformKubeconfig, "platform-kubeconfig", "", "kubeconfig for the platform cluster (default: same as --kubeconfig); set it for remote hubs")
 	cmd.Flags().StringVar(&o.Namespace, "namespace", o.Namespace, "agent install namespace")
 	cmd.Flags().StringVar(&o.SecretName, "secret-name", o.SecretName, "bootstrap Secret name")
 	cmd.Flags().StringVar(&o.PlatformNamespace, "platform-namespace", o.PlatformNamespace, "namespace holding the platform CA Secret")
 	cmd.Flags().StringVar(&o.HubEndpoint, "hub-endpoint", "", "Core hub endpoint host:port (default weftplane-core.<platform-namespace>.svc:9443)")
 	cmd.Flags().StringVar(&o.APIServerCIDR, "apiserver-cidr", "", "kube-apiserver CIDR (computed from the control-plane node InternalIP when empty)")
 	cmd.Flags().IntVar(&o.APIServerPort, "apiserver-port", o.APIServerPort, "kube-apiserver port")
-	cmd.Flags().StringVar(&o.HubCIDR, "hub-cidr", "", "hub egress CIDR (computed from Core pod node podCIDRs when empty)")
+	cmd.Flags().StringVar(&o.HubCIDR, "hub-cidr", "", "hub egress CIDR (computed from the platform nodes hosting Core pods when empty)")
 	cmd.Flags().StringVar(&o.StorageClass, "storage-class", "", "credential PVC StorageClass (computed from the default StorageClass when empty)")
+	cmd.Flags().StringVar(&o.ChartVersion, "chart-version", o.ChartVersion, "agent chart version")
+	cmd.Flags().StringSliceVar(&o.RolebindingNamespaces, "rolebinding-namespaces", nil, "namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.3)")
 	cmd.Flags().StringArrayVar(&o.Labels, "labels", nil, "cluster label k=v (repeatable)")
 	cmd.Flags().BoolVar(&o.Print, "print", false, "print the install plan without writing the Secret/ConfigMap or running helm")
 	if withInstall {
@@ -97,7 +109,7 @@ func newClusterRegisterCmd() *cobra.Command {
 	var name string
 	o := &clusterInstallOpts{
 		Namespace: "wp-demo", SecretName: "weftplane-bootstrap",
-		PlatformNamespace: "weftplane-system", APIServerPort: 6443,
+		PlatformNamespace: "weftplane-system", APIServerPort: 6443, ChartVersion: "1.0.3",
 	}
 	cmd := &cobra.Command{
 		Use:   "register --name NAME",
@@ -255,36 +267,57 @@ func runClusterRotateToken(rt *Runtime, name, namespace, secretName, kubeconfig 
 }
 
 func newAgentInstallCmd() *cobra.Command {
-	var clusterName string
+	var clusterName, nameAlias string
 	var wait bool
 	var waitTimeout time.Duration
 	o := &clusterInstallOpts{
 		Namespace: "wp-demo", SecretName: "weftplane-bootstrap",
-		PlatformNamespace: "weftplane-system", APIServerPort: 6443,
+		PlatformNamespace: "weftplane-system", APIServerPort: 6443, ChartVersion: "1.0.3",
 	}
 	cmd := &cobra.Command{
 		Use:   "install --cluster NAME",
 		Short: "Register the cluster (if needed) and install the agent",
 		Long: `Register the workload cluster with Core (on 409, rotate the token), stage
 the bootstrap Secret and platform CA, then run the agent helm chart. With
---wait, poll GET /v1/clusters/{name} until the agent reports connected.`,
+--wait, poll GET /v1/clusters/{name} until the agent reports connected.
+
+Idempotent: an already-registered cluster is rotated and re-staged rather
+than failing. The default --platform-kubeconfig is --kubeconfig (single
+cluster); remote hubs should set it plus --hub-endpoint/--hub-cidr.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return Run(func(rt *Runtime) error {
-				if strings.TrimSpace(clusterName) == "" {
-					return exitErr(output.ExitError, errors.New("--cluster is required"))
+				name, err := resolveClusterName(clusterName, nameAlias)
+				if err != nil {
+					return err
 				}
 				if o.Print && wait {
 					return exitErr(output.ExitError, errors.New("--print and --wait are mutually exclusive"))
 				}
-				return runAgentInstall(rt, clusterName, o, wait, waitTimeout)
+				return runAgentInstall(rt, name, o, wait, waitTimeout)
 			})
 		},
 	}
 	cmd.Flags().StringVar(&clusterName, "cluster", "", "cluster name (required)")
+	cmd.Flags().StringVar(&nameAlias, "name", "", "alias for --cluster")
 	addInstallFlags(cmd, o, false)
 	cmd.Flags().BoolVar(&wait, "wait", false, "poll until the cluster reports connected")
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 5*time.Minute, "timeout for --wait")
 	return cmd
+}
+
+// resolveClusterName merges --cluster with its --name alias.
+func resolveClusterName(cluster, alias string) (string, error) {
+	c, a := strings.TrimSpace(cluster), strings.TrimSpace(alias)
+	if c != "" && a != "" && c != a {
+		return "", exitErr(output.ExitError, errors.New("--cluster and --name disagree; pass one of them"))
+	}
+	if c == "" {
+		c = a
+	}
+	if c == "" {
+		return "", exitErr(output.ExitError, errors.New("--cluster is required"))
+	}
+	return c, nil
 }
 
 func runAgentInstall(rt *Runtime, name string, o *clusterInstallOpts, wait bool, timeout time.Duration) error {
@@ -303,12 +336,27 @@ func runAgentInstall(rt *Runtime, name string, o *clusterInstallOpts, wait bool,
 	}
 	reg, err := rt.Client.CreateCluster(context.Background(), name, labels)
 	if err != nil {
-		if statusOf(err) == http.StatusConflict {
-			perr := PrintProblem(rt, err)
-			fmt.Fprintf(os.Stderr, "suggestion: cluster %q already exists — rotate its bootstrap token: wftctl cluster rotate-token %s --namespace %s --secret-name %s\n", name, name, o.Namespace, o.SecretName)
-			return perr
+		if statusOf(err) != http.StatusConflict {
+			return PrintProblem(rt, err)
 		}
-		return PrintProblem(rt, err)
+		// Idempotent install: rotate the existing cluster's token and stage
+		// that instead of failing on the duplicate name.
+		rot, rerr := rt.Client.RotateClusterToken(context.Background(), name)
+		if rerr != nil {
+			if statusOf(rerr) == http.StatusNotFound {
+				return exitErr(output.ExitError, fmt.Errorf("cluster %q is retired or missing — register it again with wftctl cluster register --name %s", name, name))
+			}
+			return PrintProblem(rt, rerr)
+		}
+		sum, serr := rt.Client.GetCluster(context.Background(), name)
+		if serr != nil {
+			if statusOf(serr) == http.StatusNotFound {
+				return exitErr(output.ExitError, fmt.Errorf("cluster %q is retired or missing — register it again with wftctl cluster register --name %s", name, name))
+			}
+			return PrintProblem(rt, serr)
+		}
+		fmt.Fprintf(os.Stderr, "cluster %s already exists — rotated its bootstrap token\n", name)
+		reg = &coreclient.ClusterRegistered{ID: sum.ID, Name: sum.Name, Status: sum.Status, BootstrapToken: rot.BootstrapToken}
 	}
 	o.Install = !o.Print
 	if err := finishClusterInstall(rt, reg, name, o); err != nil {
@@ -362,23 +410,33 @@ func runAgentStatus(rt *Runtime, clusterName string) error {
 // --- identity mapping (design-core §4.3 iam.k8s_identity_mappings) ---
 
 func newClusterMapIdentityCmd() *cobra.Command {
-	var cluster, principal, userID string
+	var cluster, principal, userID, userAlias string
 	cmd := &cobra.Command{
 		Use:   "map-identity --cluster NAME --principal P --user-id UUID",
 		Short: "Map a k8s principal to a platform user on a cluster",
 		Long: `Map a raw Kubernetes userInfo principal (for example
 system:serviceaccount:ci:deployer) to a platform user UUID on one cluster.
 The Core API requires the platform user UUID; find it with ` + "`wftctl whoami`" + `
-(principal.id) or in the Console.`,
+(principal.id) or in the Console. --user is an alias for --user-id; the value
+must be a UUID.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return Run(func(rt *Runtime) error {
-				return runClusterMapIdentity(rt, cluster, principal, userID)
+				id := strings.TrimSpace(userID)
+				alias := strings.TrimSpace(userAlias)
+				if id != "" && alias != "" && id != alias {
+					return exitErr(output.ExitError, errors.New("--user-id and --user disagree; pass one of them"))
+				}
+				if id == "" {
+					id = alias
+				}
+				return runClusterMapIdentity(rt, cluster, principal, id)
 			})
 		},
 	}
 	cmd.Flags().StringVar(&cluster, "cluster", "", "cluster name (required)")
 	cmd.Flags().StringVar(&principal, "principal", "", "raw k8s principal (required)")
 	cmd.Flags().StringVar(&userID, "user-id", "", "platform user UUID from wftctl whoami or the Console (required)")
+	cmd.Flags().StringVar(&userAlias, "user", "", "alias for --user-id")
 	return cmd
 }
 
@@ -419,6 +477,9 @@ func runClusterMapIdentity(rt *Runtime, cluster, principal, userID string) error
 	}
 	if strings.TrimSpace(userID) == "" {
 		return exitErr(output.ExitError, errors.New("--user-id is required (the platform user UUID from wftctl whoami or the Console)"))
+	}
+	if !uuidRe.MatchString(userID) {
+		return exitErr(output.ExitError, fmt.Errorf("invalid --user-id %q: expected a UUID (from wftctl whoami or the Console)", userID))
 	}
 	if err := requireServer(rt); err != nil {
 		return err
@@ -484,6 +545,14 @@ func validateInstallFlags(o *clusterInstallOpts) error {
 	if o.Print && o.Install {
 		return exitErr(output.ExitError, errors.New("--print and --install are mutually exclusive"))
 	}
+	if strings.TrimSpace(o.ChartVersion) == "" {
+		return exitErr(output.ExitError, errors.New("--chart-version must not be empty (default 1.0.3)"))
+	}
+	for _, ns := range o.RolebindingNamespaces {
+		if strings.TrimSpace(ns) == "" {
+			return exitErr(output.ExitError, errors.New("--rolebinding-namespaces contains an empty namespace"))
+		}
+	}
 	return nil
 }
 
@@ -510,6 +579,11 @@ func finishClusterInstall(rt *Runtime, reg *coreclient.ClusterRegistered, name s
 	if hub == "" {
 		hub = fmt.Sprintf("weftplane-core.%s.svc:9443", o.PlatformNamespace)
 	}
+	platformKC := o.PlatformKubeconfig
+	if platformKC == "" {
+		platformKC = o.Kubeconfig
+	}
+	o.PlatformKubeconfig = platformKC
 	apiCIDR, hubCIDR, storage, warns, err := resolveInstallDefaults(o)
 	if err != nil {
 		return err
@@ -517,15 +591,15 @@ func finishClusterInstall(rt *Runtime, reg *coreclient.ClusterRegistered, name s
 	for _, w := range warns {
 		fmt.Fprintln(os.Stderr, "warning: "+w)
 	}
-	helmArgs := helmInstallArgs(name, o.Namespace, o.SecretName, hub, apiCIDR, o.APIServerPort, hubCIDR, storage)
+	helmArgs := helmInstallArgs(name, o.Namespace, o.SecretName, hub, apiCIDR, o.APIServerPort, hubCIDR, storage, o.Kubeconfig, o.ChartVersion, o.RolebindingNamespaces)
 
 	staged := false
 	if !o.Print {
 		if err := stageBootstrapSecret(o.Kubeconfig, o.Namespace, o.SecretName, reg.BootstrapToken); err != nil {
-			return err
+			return stagingFailure(name, o, err)
 		}
-		if err := copyPlatformCA(o.Kubeconfig, o.PlatformNamespace, o.Namespace); err != nil {
-			return err
+		if err := copyPlatformCA(o.Kubeconfig, platformKC, o.PlatformNamespace, o.Namespace); err != nil {
+			return stagingFailure(name, o, err)
 		}
 		staged = true
 	}
@@ -559,24 +633,49 @@ func finishClusterInstall(rt *Runtime, reg *coreclient.ClusterRegistered, name s
 	return nil
 }
 
-func helmInstallArgs(name, namespace, secretName, hub, apiserverCIDR string, apiserverPort int, hubCIDR, storageClass string) []string {
+// stagingFailure is the post-POST failure path: the cluster row exists, but
+// the one-time token was consumed and discarded — the actionable recovery is
+// a rotate, not a re-register.
+func stagingFailure(name string, o *clusterInstallOpts, err error) error {
+	return exitErr(output.ExitError, fmt.Errorf("cluster %s is registered but staging the bootstrap material failed: %w — the one-time token was discarded; rotate a fresh token: wftctl cluster rotate-token %s --namespace %s --secret-name %s", name, err, name, o.Namespace, o.SecretName))
+}
+
+func helmInstallArgs(name, namespace, secretName, hub, apiserverCIDR string, apiserverPort int, hubCIDR, storageClass, kubeconfig, chartVersion string, rolebindingNamespaces []string) []string {
 	args := []string{
 		"upgrade", "--install", "weftplane-agent",
 		"oci://ghcr.io/weftplane/weftplane-agent",
-		"--version", "1.0.3",
+		"--version", chartVersion,
 		"-n", namespace, "--create-namespace",
-		"--set", "hub.endpoint=" + hub,
-		"--set", "hub.ca.configMapRef.name=weftplane-platform-ca",
-		"--set", "cluster.name=" + name,
-		"--set", "cluster.bootstrapSecretRef.name=" + secretName,
-		"--set", "networkPolicy.apiserverCidr=" + apiserverCIDR,
-		"--set", "networkPolicy.apiserverPort=" + strconv.Itoa(apiserverPort),
-		"--set", "networkPolicy.hubCidr=" + hubCIDR,
 	}
+	if kubeconfig != "" {
+		args = append(args, "--kubeconfig", kubeconfig)
+	}
+	args = append(args,
+		"--set", "hub.endpoint="+hub,
+		"--set", "hub.ca.configMapRef.name=weftplane-platform-ca",
+		"--set", "cluster.name="+name,
+		"--set", "cluster.bootstrapSecretRef.name="+secretName,
+		"--set", "networkPolicy.apiserverCidr="+apiserverCIDR,
+		"--set", "networkPolicy.apiserverPort="+strconv.Itoa(apiserverPort),
+		"--set", "networkPolicy.hubCidr="+hubCIDR,
+		"--set", "networkPolicy.hubPort="+hubPort(hub),
+	)
 	if storageClass != "" {
 		args = append(args, "--set", "credentials.storageClass="+storageClass)
 	}
+	if len(rolebindingNamespaces) > 0 {
+		args = append(args, "--set", "rolebindingNamespaces={"+strings.Join(rolebindingNamespaces, ",")+"}")
+	}
 	return args
+}
+
+// hubPort derives networkPolicy.hubPort from the hub endpoint; a bare host
+// (or an unparsable endpoint) falls back to the Core hub default.
+func hubPort(hub string) string {
+	if _, port, err := net.SplitHostPort(hub); err == nil && port != "" {
+		return port
+	}
+	return "9443"
 }
 
 func runHelmInstall(rt *Runtime, args []string, namespace string) error {
@@ -592,23 +691,31 @@ func runHelmInstall(rt *Runtime, args []string, namespace string) error {
 		return exitErr(output.ExitError, fmt.Errorf("helm install failed: %s", store.Redact(msg)))
 	}
 	if len(out) > 0 {
-		fmt.Fprint(rt.Out.Out, string(out))
+		// Helm output can echo chart values; scrub it on the same path as
+		// stderr so a misconfigured chart cannot leak a credential.
+		fmt.Fprint(rt.Out.Out, store.Redact(string(out)))
 	}
 	fmt.Fprintf(rt.Out.Out, "agent installed in namespace %s\n", namespace)
 	return nil
 }
 
-// shellJoin renders argv for display; values with whitespace are quoted.
+// shellJoin renders argv for display. Execution is always argv-safe; this
+// only ensures a copy-pasted command cannot be reinterpreted by a shell
+// ($, backticks, ;, &, |, newlines, globs). Single quotes are used so the
+// shell performs no expansion inside the quoted value.
 func shellJoin(args []string) string {
 	parts := make([]string, len(args))
 	for i, a := range args {
-		if strings.ContainsAny(a, " \t\"'") {
-			parts[i] = strconv.Quote(a)
-		} else {
-			parts[i] = a
-		}
+		parts[i] = shellQuote(a)
 	}
 	return strings.Join(parts, " ")
+}
+
+func shellQuote(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n\r\"'`$;&|<>()\\*?[]{}!~#") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // --- kube manifests and default computation ---
@@ -630,7 +737,7 @@ type kubeManifest struct {
 // `kubectl apply -f -` (stdin). The token never appears in argv or output.
 func stageBootstrapSecret(kubeconfig, namespace, name, token string) error {
 	if token == "" {
-		return exitErr(output.ExitError, errors.New("cluster registration returned an empty bootstrap token"))
+		return exitErr(output.ExitError, errors.New("the server returned an empty bootstrap token — rotate a fresh token and retry"))
 	}
 	m := kubeManifest{
 		APIVersion: "v1", Kind: "Secret",
@@ -647,9 +754,10 @@ func stageBootstrapSecret(kubeconfig, namespace, name, token string) error {
 }
 
 // copyPlatformCA copies Secret <platformNS>/weftplane-platform-ca key ca.crt
-// into ConfigMap <namespace>/weftplane-platform-ca key ca.crt.
-func copyPlatformCA(kubeconfig, platformNS, namespace string) error {
-	ca, err := readKubeSecretKey(kubeconfig, platformNS, "weftplane-platform-ca", "ca.crt")
+// from the platform cluster (platformKubeconfig) into ConfigMap
+// <namespace>/weftplane-platform-ca in the target cluster (targetKubeconfig).
+func copyPlatformCA(targetKubeconfig, platformKubeconfig, platformNS, namespace string) error {
+	ca, err := readKubeSecretKey(platformKubeconfig, platformNS, "weftplane-platform-ca", "ca.crt")
 	if err != nil {
 		return fmt.Errorf("copy platform CA: %w", err)
 	}
@@ -662,7 +770,7 @@ func copyPlatformCA(kubeconfig, platformNS, namespace string) error {
 	if err != nil {
 		return err
 	}
-	_, err = runKubectl(kubeconfig, b, "-n", namespace, "apply", "-f", "-")
+	_, err = runKubectl(targetKubeconfig, b, "-n", namespace, "apply", "-f", "-")
 	return err
 }
 
@@ -687,24 +795,21 @@ type nodeItem struct {
 	} `json:"status"`
 }
 
-// resolveInstallDefaults fills empty flags from the target cluster. Only the
-// values that are still empty trigger kubectl calls.
+// resolveInstallDefaults fills empty flags from the target and platform
+// clusters. The apiserver CIDR and StorageClass come from the target cluster;
+// the hub CIDR comes from the platform cluster nodes hosting Core pods (same
+// cluster unless --platform-kubeconfig points elsewhere).
 func resolveInstallDefaults(o *clusterInstallOpts) (apiCIDR, hubCIDR, storage string, warns []string, err error) {
 	apiCIDR, hubCIDR, storage = o.APIServerCIDR, o.HubCIDR, o.StorageClass
-	var nodes nodeList
-	if apiCIDR == "" || hubCIDR == "" {
-		out, kerr := runKubectl(o.Kubeconfig, nil, "get", "nodes", "-o", "json")
-		if kerr != nil {
-			return "", "", "", nil, kerr
-		}
-		if uerr := json.Unmarshal(out, &nodes); uerr != nil {
-			return "", "", "", nil, fmt.Errorf("parse nodes: %w", uerr)
-		}
-		if len(nodes.Items) == 0 {
-			return "", "", "", nil, exitErr(output.ExitError, errors.New("no nodes found in the target cluster"))
-		}
+	platformKC := o.PlatformKubeconfig
+	if platformKC == "" {
+		platformKC = o.Kubeconfig
 	}
 	if apiCIDR == "" {
+		nodes, nerr := getNodes(o.Kubeconfig)
+		if nerr != nil {
+			return "", "", "", nil, nerr
+		}
 		ips := controlPlaneInternalIPs(nodes)
 		if len(ips) == 0 {
 			return "", "", "", nil, exitErr(output.ExitError, errors.New("cannot determine the control-plane node InternalIP — pass --apiserver-cidr"))
@@ -715,7 +820,11 @@ func resolveInstallDefaults(o *clusterInstallOpts) (apiCIDR, hubCIDR, storage st
 		apiCIDR = hostCIDR(ips[0])
 	}
 	if hubCIDR == "" {
-		hostNodes, w := corePodNodes(o.Kubeconfig, o.PlatformNamespace)
+		nodes, nerr := getNodes(platformKC)
+		if nerr != nil {
+			return "", "", "", nil, nerr
+		}
+		hostNodes, w := corePodNodes(platformKC, o.PlatformNamespace)
 		if w != "" {
 			warns = append(warns, w)
 		}
@@ -739,6 +848,21 @@ func resolveInstallDefaults(o *clusterInstallOpts) (apiCIDR, hubCIDR, storage st
 		storage = sc
 	}
 	return apiCIDR, hubCIDR, storage, warns, nil
+}
+
+func getNodes(kubeconfig string) (nodeList, error) {
+	out, err := runKubectl(kubeconfig, nil, "get", "nodes", "-o", "json")
+	if err != nil {
+		return nodeList{}, err
+	}
+	var nodes nodeList
+	if err := json.Unmarshal(out, &nodes); err != nil {
+		return nodeList{}, fmt.Errorf("parse nodes: %w", err)
+	}
+	if len(nodes.Items) == 0 {
+		return nodeList{}, exitErr(output.ExitError, errors.New("no nodes found in the cluster"))
+	}
+	return nodes, nil
 }
 
 func hostCIDR(ip string) string {

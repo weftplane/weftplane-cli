@@ -411,20 +411,21 @@ func TestAgentInstallWaitPollsUntilConnected(t *testing.T) {
 
 func TestClusterIdentityVerbs(t *testing.T) {
 	dir := t.TempDir()
+	const uid = "0191a2b3-c4d5-6e7f-8a9b-0c1d2e3f4a5b"
 	srv := stubCore(t,
 		route{method: "POST", prefix: "/v1/clusters/prod/identity_mappings", status: http.StatusCreated,
-			body: `{"clusterName":"prod","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"0191-usr"}`},
+			body: `{"clusterName":"prod","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"` + uid + `"}`},
 		route{method: "GET", prefix: "/v1/clusters/prod/identity_mappings", status: http.StatusOK,
-			body: `{"items":[{"clusterName":"prod","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"0191-usr"},{"clusterName":"prod","k8sPrincipal":"system:anonymous","principalId":null}]}`},
+			body: `{"items":[{"clusterName":"prod","k8sPrincipal":"system:serviceaccount:ci:deployer","principalId":"` + uid + `"},{"clusterName":"prod","k8sPrincipal":"system:anonymous","principalId":null}]}`},
 		route{method: "DELETE", prefix: "/v1/clusters/prod/identity_mappings/", status: http.StatusNoContent},
 	)
 	defer goldenEnv(t, dir, srv.URL)()
 
-	stdout, stderr, code := captureRun(t, []string{"cluster", "map-identity", "--cluster", "prod", "--principal", "system:serviceaccount:ci:deployer", "--user-id", "0191-usr"})
+	stdout, stderr, code := captureRun(t, []string{"cluster", "map-identity", "--cluster", "prod", "--principal", "system:serviceaccount:ci:deployer", "--user-id", uid})
 	if code != 0 {
 		t.Fatalf("map: exit %d, stderr:\n%s", code, stderr)
 	}
-	if !strings.Contains(stdout, "mapped system:serviceaccount:ci:deployer -> user 0191-usr on cluster prod") {
+	if !strings.Contains(stdout, "mapped system:serviceaccount:ci:deployer -> user "+uid+" on cluster prod") {
 		t.Fatalf("map stdout:\n%s", stdout)
 	}
 
@@ -432,7 +433,7 @@ func TestClusterIdentityVerbs(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("identities: exit %d, stderr:\n%s", code, stderr)
 	}
-	if !strings.Contains(stdout, "0191-usr") || !strings.Contains(stdout, "(deny)") {
+	if !strings.Contains(stdout, uid) || !strings.Contains(stdout, "(deny)") {
 		t.Fatalf("identities stdout:\n%s", stdout)
 	}
 
@@ -590,7 +591,9 @@ func TestBootstrapToken401IsActionableWithRequestID(t *testing.T) {
 	for _, want := range []string{
 		"requestId: req-401-x",
 		"invalid, expired, or already redeemed",
-		"rotate a fresh token",
+		"single-use",
+		"core.bootstrap.existingSecret",
+		"OIDC/browser",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
@@ -644,7 +647,9 @@ func TestEnsureLoginContextCreatesDefault(t *testing.T) {
 	}
 }
 
-func TestEnsureLoginContextLeavesExistingContextAlone(t *testing.T) {
+// A --server override must not silently store server B's credentials under a
+// context that points at server A.
+func TestEnsureLoginContextRefusesDifferentServer(t *testing.T) {
 	dir := t.TempDir()
 	rs := []func(){
 		setEnv(t, "WEFTPLANE_HOME", dir),
@@ -668,8 +673,12 @@ func TestEnsureLoginContextLeavesExistingContextAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureLoginContext(rt); err != nil {
-		t.Fatal(err)
+	err = ensureLoginContext(rt)
+	if err == nil {
+		t.Fatal("expected refusal")
+	}
+	if !strings.Contains(err.Error(), "already points at") || !strings.Contains(err.Error(), "create a new context") {
+		t.Fatalf("error = %v", err)
 	}
 	cfg, err := store.LoadConfig()
 	if err != nil {
@@ -678,6 +687,35 @@ func TestEnsureLoginContextLeavesExistingContextAlone(t *testing.T) {
 	ctx := cfg.Contexts["test"]
 	if ctx.Server != "https://old.example" || ctx.Workspace != "ws-x" || ctx.Store != "plaintext" {
 		t.Fatalf("existing context was modified: %+v", ctx)
+	}
+}
+
+func TestEnsureLoginContextAcceptsSameServer(t *testing.T) {
+	dir := t.TempDir()
+	rs := []func(){
+		setEnv(t, "WEFTPLANE_HOME", dir),
+		setEnv(t, "WEFTPLANE_CONFIG", filepath.Join(dir, "config.yaml")),
+		setEnv(t, "WEFTPLANE_TOKEN", ""),
+		setEnv(t, "WEFTPLANE_SERVER", ""),
+		setEnv(t, "WEFTPLANE_CONTEXT", ""),
+	}
+	defer func() {
+		for i := len(rs) - 1; i >= 0; i-- {
+			rs[i]()
+		}
+	}()
+	writeConfig(t, dir, "schemaVersion: 1\ncurrent-context: test\ncontexts:\n  test:\n    server: https://same.example\n    workspace: ws-x\n    store: plaintext\n")
+
+	oldServer := flags.Server
+	flags.Server = "https://same.example"
+	t.Cleanup(func() { flags.Server = oldServer })
+
+	rt, err := resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureLoginContext(rt); err != nil {
+		t.Fatal(err)
 	}
 	if rt.Settings.Context != "test" {
 		t.Fatalf("context = %q", rt.Settings.Context)
@@ -716,5 +754,569 @@ func TestPersistDefaultWorkspace(t *testing.T) {
 	}
 	if rt.Settings.Workspace != "default" {
 		t.Fatalf("runtime workspace = %q", rt.Settings.Workspace)
+	}
+}
+
+// --- review follow-ups ---
+
+func helmArgValue(args []string, key string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == key {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func TestClusterRegisterHelmUsesKubeconfigAndChartVersion(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	planKubectl(t)
+	helm := fakeHelm(t)
+
+	stdout, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--kubeconfig", "/tmp/target.kubeconfig", "--chart-version", "1.0.4", "--install"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if len(*helm) != 1 {
+		t.Fatalf("helm runs = %d", len(*helm))
+	}
+	argv := (*helm)[0]
+	if got := helmArgValue(argv, "--kubeconfig"); got != "/tmp/target.kubeconfig" {
+		t.Fatalf("helm --kubeconfig = %q (argv %v)", got, argv)
+	}
+	if got := helmArgValue(argv, "--version"); got != "1.0.4" {
+		t.Fatalf("helm --version = %q", got)
+	}
+	if !strings.Contains(stdout, "--kubeconfig /tmp/target.kubeconfig") || !strings.Contains(stdout, "--version 1.0.4") {
+		t.Fatalf("printed command missing kubeconfig/chart version:\n%s", stdout)
+	}
+}
+
+func TestClusterRegisterRolebindingNamespaces(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	planKubectl(t)
+	helm := fakeHelm(t)
+
+	stdout, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--rolebinding-namespaces", "wp-a,wp-b", "--install"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	found := false
+	for i := 0; i+1 < len((*helm)[0]); i++ {
+		if (*helm)[0][i] == "--set" && (*helm)[0][i+1] == "rolebindingNamespaces={wp-a,wp-b}" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("helm argv missing rolebindingNamespaces: %v", (*helm)[0])
+	}
+	// Brace lists are brace-expanded by a shell, so the display form quotes
+	// them for safe copy-paste.
+	if !strings.Contains(stdout, "--set 'rolebindingNamespaces={wp-a,wp-b}'") {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+}
+
+func TestClusterRegisterPlatformKubeconfig(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	kube := planKubectl(t)
+	fakeHelm(t)
+
+	_, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--kubeconfig", "/tmp/target", "--platform-kubeconfig", "/tmp/platform"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	var nodesTarget, nodesPlatform, caRead, podList bool
+	for _, c := range *kube {
+		joined := strings.Join(c.Args, " ")
+		switch {
+		case joined == "get nodes -o json" && c.Kubeconfig == "/tmp/target":
+			nodesTarget = true
+		case joined == "get nodes -o json" && c.Kubeconfig == "/tmp/platform":
+			nodesPlatform = true
+		case strings.Contains(joined, "get secret weftplane-platform-ca"):
+			if c.Kubeconfig == "/tmp/platform" {
+				caRead = true
+			}
+		case strings.Contains(joined, "get pods"):
+			if c.Kubeconfig == "/tmp/platform" {
+				podList = true
+			}
+		case strings.Contains(joined, "apply -f -"):
+			if c.Kubeconfig != "/tmp/target" {
+				t.Fatalf("apply must target --kubeconfig: %+v", c)
+			}
+		}
+	}
+	if !nodesTarget || !nodesPlatform || !caRead || !podList {
+		t.Fatalf("platform/target kubeconfig routing wrong: nodesTarget=%v nodesPlatform=%v caRead=%v podList=%v", nodesTarget, nodesPlatform, caRead, podList)
+	}
+}
+
+func TestClusterRegisterStagesCASecretAndConfigMap(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	kube := planKubectl(t)
+	fakeHelm(t)
+
+	_, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	var sawSecret, sawConfigMap bool
+	for _, c := range *kube {
+		joined := strings.Join(c.Args, " ")
+		if strings.Contains(joined, "get secret weftplane-platform-ca") {
+			if !strings.Contains(joined, "-n weftplane-system") {
+				t.Fatalf("CA read namespace = %v", c.Args)
+			}
+		}
+		if !strings.Contains(joined, "apply -f -") {
+			continue
+		}
+		manifest := string(c.Stdin)
+		switch {
+		case strings.Contains(manifest, "kind: Secret"):
+			sawSecret = true
+			if !strings.Contains(manifest, "namespace: wp-demo") {
+				t.Fatalf("Secret namespace:\n%s", manifest)
+			}
+		case strings.Contains(manifest, "kind: ConfigMap"):
+			sawConfigMap = true
+			if !strings.Contains(manifest, "namespace: wp-demo") || !strings.Contains(manifest, "TEST-CA") {
+				t.Fatalf("ConfigMap content:\n%s", manifest)
+			}
+		}
+	}
+	if !sawSecret || !sawConfigMap {
+		t.Fatalf("secret=%v configmap=%v", sawSecret, sawConfigMap)
+	}
+}
+
+func TestKubectlApplyStderrRedacted(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	leaked := "wfp_abt_LEAKED_TOKEN_abc123"
+	fakeKubectl(t, func(_ []byte, args []string) (string, string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case joined == "get nodes -o json":
+			return `{"items":[{"metadata":{"name":"cp-1","labels":{"node-role.kubernetes.io/control-plane":""}},"spec":{"podCIDR":"10.244.0.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.5"}]}}]}`, "", nil
+		case strings.Contains(joined, "get pods"):
+			return `{"items":[{"spec":{"nodeName":"cp-1"}}]}`, "", nil
+		case strings.Contains(joined, "get secret weftplane-platform-ca"):
+			return `{"data":{"ca.crt":"` + base64.StdEncoding.EncodeToString([]byte(testCA)) + `"}}`, "", nil
+		case strings.Contains(joined, "apply -f -"):
+			return "", "error: " + leaked + " rejected", fmt.Errorf("exit status 1")
+		case joined == "get storageclass -o json":
+			return `{"items":[{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}]}`, "", nil
+		}
+		return "", "", fmt.Errorf("unexpected")
+	})
+	fakeHelm(t)
+
+	_, stderr, errText, code := captureRunErr(t, []string{"cluster", "register", "--name", "prod"})
+	if code == 0 {
+		t.Fatal("expected failure")
+	}
+	combined := stderr + errText
+	mustNotContain(t, combined, leaked, "staging error")
+	if !strings.Contains(combined, "wfp_abt_LEAK…") {
+		t.Fatalf("kubectl stderr was not redacted:\n%s", combined)
+	}
+	for _, want := range []string{
+		"is registered but staging the bootstrap material failed",
+		"the one-time token was discarded",
+		"wftctl cluster rotate-token prod --namespace wp-demo --secret-name weftplane-bootstrap",
+	} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("missing %q:\n%s", want, combined)
+		}
+	}
+}
+
+func TestClusterRegisterEmptyToken(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":""}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	planKubectl(t)
+	fakeHelm(t)
+
+	_, stderr, errText, code := captureRunErr(t, []string{"cluster", "register", "--name", "prod"})
+	if code == 0 {
+		t.Fatal("expected failure")
+	}
+	combined := stderr + errText
+	if !strings.Contains(combined, "empty bootstrap token") || !strings.Contains(combined, "rotate a fresh token") {
+		t.Fatalf("error:\n%s", combined)
+	}
+}
+
+func TestAgentInstallIdempotentRotates(t *testing.T) {
+	dir := t.TempDir()
+	rotated := "wfp_abt_rotated_TOKEN_def456"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/clusters":
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"type":"https://weftplane.io/problems/conflict","title":"Cluster name already exists","status":409}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/clusters/prod:rotate-token":
+			fmt.Fprint(w, `{"bootstrapToken":"`+rotated+`","expiresAt":"2027-01-10T00:00:00Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/clusters/prod":
+			fmt.Fprint(w, `{"id":"0191-cl","name":"prod","status":"registered"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	defer goldenEnv(t, dir, srv.URL)()
+	kube := planKubectl(t)
+	helm := fakeHelm(t)
+
+	stdout, stderr, code := captureRun(t, []string{"agent", "install", "--cluster", "prod"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "already exists — rotated its bootstrap token") {
+		t.Fatalf("stderr:\n%s", stderr)
+	}
+	if len(*helm) != 1 {
+		t.Fatalf("helm runs = %d", len(*helm))
+	}
+	var staged string
+	for _, c := range *kube {
+		if strings.Contains(strings.Join(c.Args, " "), "apply -f -") && strings.Contains(string(c.Stdin), "kind: Secret") {
+			staged = string(c.Stdin)
+		}
+	}
+	if !strings.Contains(staged, base64.StdEncoding.EncodeToString([]byte(rotated))) {
+		t.Fatalf("rotated token not staged:\n%s", staged)
+	}
+	mustNotContain(t, stdout+stderr, rotated, "output")
+}
+
+func TestAgentInstallRetiredCluster(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/clusters":
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"type":"conflict","title":"Cluster name already exists","status":409}`)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/clusters/prod:rotate-token"):
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"type":"https://weftplane.io/problems/not-found","title":"Not Found","status":404}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	defer goldenEnv(t, dir, srv.URL)()
+	planKubectl(t)
+	fakeHelm(t)
+
+	_, stderr, errText, code := captureRunErr(t, []string{"agent", "install", "--cluster", "prod"})
+	if code == 0 {
+		t.Fatal("expected failure")
+	}
+	if !strings.Contains(stderr+errText, "retired or missing") {
+		t.Fatalf("error:\n%s\n%v", stderr, errText)
+	}
+}
+
+func TestAgentInstallPrintSkipsStagingAndWaitConflicts(t *testing.T) {
+	dir := t.TempDir()
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	defer goldenEnv(t, dir, srv.URL)()
+
+	_, stderr, errText, code := captureRunErr(t, []string{"agent", "install", "--cluster", "prod", "--print", "--wait"})
+	if code == 0 {
+		t.Fatal("expected failure")
+	}
+	if !strings.Contains(stderr+errText, "--print and --wait are mutually exclusive") {
+		t.Fatalf("error:\n%s\n%v", stderr, errText)
+	}
+	if hits != 0 {
+		t.Fatalf("flag conflict must fail before POSTing, got %d", hits)
+	}
+}
+
+func TestAgentInstallPrintSkipsStaging(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	kube := planKubectl(t)
+	helm := fakeHelm(t)
+
+	stdout, stderr, code := captureRun(t, []string{"agent", "install", "--cluster", "prod", "--print"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	for _, c := range *kube {
+		if strings.Contains(strings.Join(c.Args, " "), "apply -f -") {
+			t.Fatalf("--print must not stage: %v", c.Args)
+		}
+	}
+	if len(*helm) != 0 {
+		t.Fatalf("--print must not run helm")
+	}
+	if !strings.Contains(stdout, "(NOT staged — --print)") {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+}
+
+func TestAgentInstallNameAlias(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	planKubectl(t)
+	fakeHelm(t)
+
+	stdout, stderr, code := captureRun(t, []string{"agent", "install", "--name", "prod", "--print"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "cluster prod (0191-cl) registered") {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+}
+
+func TestClusterDeleteYes(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "DELETE", prefix: "/v1/clusters/prod", status: http.StatusNoContent})
+	defer goldenEnv(t, dir, srv.URL)()
+
+	stdout, stderr, code := captureRun(t, []string{"cluster", "delete", "prod", "--yes"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "deleted cluster prod (agent cert and bootstrap tokens revoked)") {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+}
+
+func TestClusterRegisterMultipleControlPlaneWarns(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	fakeKubectl(t, func(_ []byte, args []string) (string, string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case joined == "get nodes -o json":
+			return `{"items":[
+				{"metadata":{"name":"cp-1","labels":{"node-role.kubernetes.io/control-plane":""}},"spec":{"podCIDR":"10.244.0.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.5"}]}},
+				{"metadata":{"name":"cp-2","labels":{"node-role.kubernetes.io/control-plane":""}},"spec":{"podCIDR":"10.244.1.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.6"}]}}
+			]}`, "", nil
+		case strings.Contains(joined, "get pods"):
+			return `{"items":[{"spec":{"nodeName":"cp-1"}}]}`, "", nil
+		case strings.Contains(joined, "get secret weftplane-platform-ca"):
+			return `{"data":{"ca.crt":"` + base64.StdEncoding.EncodeToString([]byte(testCA)) + `"}}`, "", nil
+		case strings.Contains(joined, "apply -f -"):
+			return "applied\n", "", nil
+		case joined == "get storageclass -o json":
+			return `{"items":[{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}]}`, "", nil
+		}
+		return "", "", fmt.Errorf("unexpected")
+	})
+	fakeHelm(t)
+
+	_, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--print"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "2 control-plane nodes found") {
+		t.Fatalf("stderr:\n%s", stderr)
+	}
+}
+
+func TestClusterRegisterHubPortFromEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	planKubectl(t)
+	fakeHelm(t)
+
+	stdout, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--hub-endpoint", "core.example:1234", "--print"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "--set networkPolicy.hubPort=1234") {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+}
+
+func TestHelmStdoutRedacted(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,
+		body: `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"` + oneTimeToken + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+	planKubectl(t)
+	leaked := "wfp_abt_helm_LEAK_TOKEN_xyz"
+	oldRun, oldLook := helmRun, helmLookPath
+	helmLookPath = func(string) (string, error) { return "/usr/bin/helm", nil }
+	helmRun = func(...string) ([]byte, []byte, error) {
+		return []byte("values: " + leaked + "\n"), nil, nil
+	}
+	t.Cleanup(func() { helmRun, helmLookPath = oldRun, oldLook })
+
+	stdout, stderr, code := captureRun(t, []string{"cluster", "register", "--name", "prod", "--install"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	mustNotContain(t, stdout+stderr, leaked, "helm stdout")
+	if !strings.Contains(stdout, "wfp_abt_helm…") {
+		t.Fatalf("helm stdout was not redacted:\n%s", stdout)
+	}
+}
+
+func TestShellJoinQuotesShellMetacharacters(t *testing.T) {
+	got := shellJoin([]string{"helm", "$HOME", "`id`", "a;b", "x|y", "p&q", "line1\nline2", "plain"})
+	want := "helm '$HOME' '`id`' 'a;b' 'x|y' 'p&q' 'line1\nline2' plain"
+	if got != want {
+		t.Fatalf("shellJoin:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestClusterMapIdentityUserAliasAndUUIDValidation(t *testing.T) {
+	dir := t.TempDir()
+	const uid = "0191a2b3-c4d5-6e7f-8a9b-0c1d2e3f4a5b"
+	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters/prod/identity_mappings", status: http.StatusCreated,
+		body: `{"clusterName":"prod","k8sPrincipal":"system:anonymous","principalId":"` + uid + `"}`})
+	defer goldenEnv(t, dir, srv.URL)()
+
+	stdout, stderr, code := captureRun(t, []string{"cluster", "map-identity", "--cluster", "prod", "--principal", "system:anonymous", "--user", uid})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "mapped system:anonymous -> user "+uid) {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+
+	_, stderr, errText, code := captureRunErr(t, []string{"cluster", "map-identity", "--cluster", "prod", "--principal", "system:anonymous", "--user-id", "0191-usr"})
+	if code == 0 {
+		t.Fatal("expected UUID validation failure")
+	}
+	if !strings.Contains(stderr+errText, "expected a UUID") {
+		t.Fatalf("error:\n%s\n%v", stderr, errText)
+	}
+}
+
+func TestLoginFromClusterEmptyAndBadBase64(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{"empty", `{"data":{"token":""}}`, `has no "token" key`},
+		{"bad-base64", `{"data":{"token":"!!!"}}`, "decode Secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			srv := stubCore(t)
+			defer loginEnv(t, dir, srv.URL, "ws-a")()
+			fakeKubectl(t, func([]byte, []string) (string, string, error) { return tc.data, "", nil })
+
+			_, stderr, errText, code := captureRunErr(t, []string{"login", "--from-cluster"})
+			if code == 0 {
+				t.Fatal("expected failure")
+			}
+			if !strings.Contains(stderr+errText, tc.want) {
+				t.Fatalf("error:\n%s\n%v", stderr, errText)
+			}
+		})
+	}
+}
+
+func TestLoginFromClusterRejectsBrowserAndPrintCode(t *testing.T) {
+	for _, extra := range []string{"--browser", "--print-code"} {
+		t.Run(extra, func(t *testing.T) {
+			dir := t.TempDir()
+			srv := stubCore(t)
+			defer loginEnv(t, dir, srv.URL, "ws-a")()
+			kube := fakeKubectl(t, func([]byte, []string) (string, string, error) { return "", "", nil })
+
+			_, stderr, errText, code := captureRunErr(t, []string{"login", "--from-cluster", extra})
+			if code == 0 {
+				t.Fatal("expected failure")
+			}
+			if !strings.Contains(stderr+errText, "--from-cluster cannot be combined") {
+				t.Fatalf("error:\n%s\n%v", stderr, errText)
+			}
+			if len(*kube) != 0 {
+				t.Fatal("kubectl must not run on a flag conflict")
+			}
+		})
+	}
+}
+
+type failingLoadStore struct{ err error }
+
+func (f failingLoadStore) Load(string) (*store.Credentials, error) { return nil, f.err }
+func (f failingLoadStore) Save(string, *store.Credentials) error   { return nil }
+func (f failingLoadStore) Wipe(string) error                       { return nil }
+
+func TestBootstrapLoginKeyringPreflight(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	rt := &Runtime{
+		Settings: &store.Settings{Server: srv.URL, Context: "dev", Store: "keyring"},
+		Store:    failingLoadStore{err: store.ErrNoKeyring},
+	}
+	err := runBootstrapLogin(rt, "", "wfp_boot_preflight_token", true)
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+	if !strings.Contains(err.Error(), "credential store unavailable") || !strings.Contains(err.Error(), "single-use") {
+		t.Fatalf("error = %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("BootstrapSession must not run: %d requests", hits)
+	}
+}
+
+func TestLoginServerOverrideRefusesExistingContext(t *testing.T) {
+	dir := t.TempDir()
+	srv := stubCore(t)
+	defer loginEnv(t, dir, srv.URL, "ws-a")()
+	kube := fakeKubectl(t, func([]byte, []string) (string, string, error) { return "", "", nil })
+
+	_, stderr, errText, code := captureRunErr(t, []string{"login", "--server", "https://other.example", "--from-cluster"})
+	if code == 0 {
+		t.Fatal("expected failure")
+	}
+	if !strings.Contains(stderr+errText, "already points at") || !strings.Contains(stderr+errText, "create a new context") {
+		t.Fatalf("error:\n%s\n%v", stderr, errText)
+	}
+	if len(*kube) != 0 {
+		t.Fatal("kubectl must not run when the server override is refused")
 	}
 }
