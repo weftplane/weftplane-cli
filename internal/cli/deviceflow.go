@@ -213,13 +213,23 @@ func pollDeviceToken(ctx context.Context, httpc *http.Client, tokenEndpoint, dev
 		"device_code": {deviceCode},
 		"client_id":   {clientID},
 	}
-	body, err := httpPostForm(ctx, httpc, tokenEndpoint, form)
+	body, status, err := httpPostFormStatus(ctx, httpc, tokenEndpoint, form)
 	if err != nil {
 		return nil, err
+	}
+	// RFC 8628 §3.5: authorization_pending, slow_down, expired_token and
+	// access_denied are HTTP 400 responses carrying a JSON error code; the
+	// token itself arrives with HTTP 200. Any other status is a real error
+	// and must not be mistaken for a pending poll.
+	if status != http.StatusOK && status != http.StatusBadRequest {
+		return nil, fmt.Errorf("%s returned %d: %s", tokenEndpoint, status, strings.TrimSpace(string(body)))
 	}
 	var t tokenResp
 	if err := json.Unmarshal(body, &t); err != nil {
 		return nil, err
+	}
+	if status == http.StatusBadRequest && t.ErrCode == "" {
+		return nil, fmt.Errorf("%s returned 400 without an OAuth error code: %s", tokenEndpoint, strings.TrimSpace(string(body)))
 	}
 	return &t, nil
 }
@@ -380,31 +390,45 @@ func jwtClaims(idToken string) (map[string]any, error) {
 	return m, nil
 }
 
-func httpPostForm(ctx context.Context, httpc *http.Client, endpoint string, form url.Values) ([]byte, error) {
+// httpPostFormStatus POSTs an application/x-www-form-urlencoded form and
+// returns the response body and status code. Transport and body-read
+// failures are errors; the HTTP status is surfaced so protocol-specific
+// callers (the RFC 8628 device poll) can interpret non-2xx responses.
+func httpPostFormStatus(ctx context.Context, httpc *http.Client, endpoint string, form url.Values) ([]byte, int, error) {
 	if httpc == nil {
 		httpc = http.DefaultClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, err := httpc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
+		return nil, 0, err
+	}
+	return body, resp.StatusCode, nil
+}
+
+// httpPostForm requires HTTP 200 and returns the body; any other status is
+// an error. The token-exchange paths rely on this strict semantics.
+func httpPostForm(ctx context.Context, httpc *http.Client, endpoint string, form url.Values) ([]byte, error) {
+	body, status, err := httpPostFormStatus(ctx, httpc, endpoint, form)
+	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		var e tokenResp
 		if json.Unmarshal(body, &e) == nil && e.ErrCode != "" {
 			return nil, fmt.Errorf("%s: %s", e.ErrCode, e.ErrDesc)
 		}
-		return nil, fmt.Errorf("%s returned %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("%s returned %d: %s", endpoint, status, strings.TrimSpace(string(body)))
 	}
 	return body, nil
 }

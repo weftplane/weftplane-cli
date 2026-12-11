@@ -15,17 +15,24 @@ import (
 	"time"
 )
 
+// stubTokenResponse is one scripted token-endpoint response: RFC 8628
+// poll errors arrive as HTTP 400 with a JSON error code, the token as 200.
+type stubTokenResponse struct {
+	status int
+	body   string
+}
+
 // stubIdP serves discovery plus configurable device-authz/token endpoints.
 type stubIdP struct {
 	srv *httptest.Server
 	mu  sync.Mutex
 	// tokenIdx advances across token POSTs so tests script the poll sequence.
-	tokenIdx    int
-	tokenCalls  int
-	authzBody   string
-	tokenBodies []string // consumed per token POST
-	scopes      []string // advertised scopes_supported; nil omits the field
-	deviceScope string   // scope the device authorization request carried
+	tokenIdx       int
+	tokenCalls     int
+	authzBody      string
+	tokenResponses []stubTokenResponse // consumed per token POST
+	scopes         []string            // advertised scopes_supported; nil omits the field
+	deviceScope    string              // scope the device authorization request carried
 }
 
 func newStubIdP(t *testing.T, authzBody string, tokenBodies ...string) *stubIdP {
@@ -33,7 +40,15 @@ func newStubIdP(t *testing.T, authzBody string, tokenBodies ...string) *stubIdP 
 }
 
 func newStubIdPWithScopes(t *testing.T, scopes []string, authzBody string, tokenBodies ...string) *stubIdP {
-	p := &stubIdP{authzBody: authzBody, tokenBodies: tokenBodies, scopes: scopes}
+	responses := make([]stubTokenResponse, len(tokenBodies))
+	for i, body := range tokenBodies {
+		responses[i] = stubTokenResponse{status: http.StatusOK, body: body}
+	}
+	return newStubIdPWithResponses(t, scopes, authzBody, responses...)
+}
+
+func newStubIdPWithResponses(t *testing.T, scopes []string, authzBody string, tokenResponses ...stubTokenResponse) *stubIdP {
+	p := &stubIdP{authzBody: authzBody, tokenResponses: tokenResponses, scopes: scopes}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		doc := map[string]any{
@@ -61,11 +76,17 @@ func newStubIdPWithScopes(t *testing.T, scopes []string, authzBody string, token
 		p.tokenIdx++
 		p.tokenCalls++
 		p.mu.Unlock()
-		if idx >= len(p.tokenBodies) {
-			idx = len(p.tokenBodies) - 1
+		if idx >= len(p.tokenResponses) {
+			idx = len(p.tokenResponses) - 1
 		}
 		if idx >= 0 {
-			fmt.Fprint(w, p.tokenBodies[idx])
+			r := p.tokenResponses[idx]
+			status := r.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			w.WriteHeader(status)
+			fmt.Fprint(w, r.body)
 		}
 	})
 	p.srv = httptest.NewServer(mux)
@@ -159,6 +180,112 @@ func TestDeviceFlowSlowDownBackoff(t *testing.T) {
 	// RFC 8628 §3.5: each slow_down adds 5s to the interval (2, 7, 12).
 	if waited[0] != 2*time.Second || waited[1] != 7*time.Second || waited[2] != 12*time.Second {
 		t.Fatalf("backoff wrong: %v", waited)
+	}
+}
+
+// RFC 8628 §3.5: authorization_pending arrives as HTTP 400 with a JSON
+// error; the poll loop must continue instead of aborting on the first poll.
+func TestDeviceFlowPending400ThenToken(t *testing.T) {
+	p := newStubIdPWithResponses(t, nil,
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+		stubTokenResponse{status: http.StatusBadRequest, body: `{"error":"authorization_pending"}`},
+		stubTokenResponse{status: http.StatusOK, body: `{"id_token":"x.y.z"}`})
+	old := deviceSleep
+	deviceSleep = func(time.Duration) {}
+	defer func() { deviceSleep = old }()
+
+	sb := newSyncBuffer()
+	tok, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example")
+	if err != nil {
+		t.Fatalf("pending 400 aborted the flow: %v", err)
+	}
+	if tok != "x.y.z" {
+		t.Fatalf("token = %q, want x.y.z", tok)
+	}
+	p.mu.Lock()
+	calls := p.tokenCalls
+	p.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("token polls = %d, want 2", calls)
+	}
+}
+
+func TestDeviceFlowSlowDown400ThenToken(t *testing.T) {
+	p := newStubIdPWithResponses(t, nil,
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":2}`,
+		stubTokenResponse{status: http.StatusBadRequest, body: `{"error":"slow_down"}`},
+		stubTokenResponse{status: http.StatusOK, body: `{"id_token":"x.y.z"}`})
+	old := deviceSleep
+	waited := []time.Duration{}
+	deviceSleep = func(d time.Duration) { waited = append(waited, d) }
+	defer func() { deviceSleep = old }()
+
+	sb := newSyncBuffer()
+	tok, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example")
+	if err != nil {
+		t.Fatalf("slow_down 400 aborted the flow: %v", err)
+	}
+	if tok != "x.y.z" {
+		t.Fatalf("token = %q, want x.y.z", tok)
+	}
+	// RFC 8628 §3.5: slow_down adds 5s to the interval (2, 7).
+	if len(waited) != 2 || waited[0] != 2*time.Second || waited[1] != 7*time.Second {
+		t.Fatalf("backoff wrong: %v", waited)
+	}
+}
+
+func TestDeviceFlowExpiredToken400(t *testing.T) {
+	p := newStubIdPWithResponses(t, nil,
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+		stubTokenResponse{status: http.StatusBadRequest, body: `{"error":"expired_token"}`})
+	old := deviceSleep
+	deviceSleep = func(time.Duration) {}
+	defer func() { deviceSleep = old }()
+
+	sb := newSyncBuffer()
+	_, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example")
+	if err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("want expiry error, got %v", err)
+	}
+}
+
+// A server error must be a real error, never mistaken for a pending poll —
+// even when the body happens to carry an OAuth error code.
+func TestDeviceFlowServerErrorIsNotPending(t *testing.T) {
+	p := newStubIdPWithResponses(t, nil,
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+		stubTokenResponse{status: http.StatusInternalServerError, body: `{"error":"authorization_pending"}`},
+		stubTokenResponse{status: http.StatusOK, body: `{"id_token":"x.y.z"}`})
+	old := deviceSleep
+	deviceSleep = func(time.Duration) {}
+	defer func() { deviceSleep = old }()
+
+	sb := newSyncBuffer()
+	_, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example")
+	if err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("want HTTP 500 error, got %v", err)
+	}
+	p.mu.Lock()
+	calls := p.tokenCalls
+	p.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("token polls = %d, want 1 (loop must stop on 500)", calls)
+	}
+}
+
+// A 400 without an OAuth error code is malformed, not a successful poll.
+func TestDeviceFlow400WithoutErrorCode(t *testing.T) {
+	p := newStubIdPWithResponses(t, nil,
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+		stubTokenResponse{status: http.StatusBadRequest, body: `{}`})
+	old := deviceSleep
+	deviceSleep = func(time.Duration) {}
+	defer func() { deviceSleep = old }()
+
+	sb := newSyncBuffer()
+	_, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example")
+	if err == nil || !strings.Contains(err.Error(), "without an OAuth error code") {
+		t.Fatalf("want malformed-400 error, got %v", err)
 	}
 }
 
