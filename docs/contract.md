@@ -23,6 +23,47 @@ Persistent on every verb.
 
 ## Verbs
 
+### `wftctl agent`
+
+Install or inspect the workload-cluster agent
+
+### `wftctl agent install`
+
+Register the cluster (if needed) and install the agent
+
+Usage: `wftctl agent install --cluster NAME`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --apiserver-cidr | - | string |  | kube-apiserver CIDR (computed from the control-plane node InternalIP when empty) |
+| --apiserver-port | - | int | 6443 | kube-apiserver port |
+| --chart-version | - | string | 1.0.3 | agent chart version |
+| --cluster | - | string |  | cluster name (required) |
+| --hub-cidr | - | string |  | hub egress CIDR (computed from the platform nodes hosting Core pods when empty) |
+| --hub-endpoint | - | string |  | Core hub endpoint host:port (default weftplane-core.<platform-namespace>.svc:9443) |
+| --kubeconfig | - | string |  | kubeconfig path for the target cluster (kubectl default otherwise); also passed to helm |
+| --labels | - | stringArray | [] | cluster label k=v (repeatable) |
+| --name | - | string |  | alias for --cluster |
+| --namespace | - | string | wp-demo | agent install namespace |
+| --platform-kubeconfig | - | string |  | kubeconfig for the platform cluster (default: same as --kubeconfig); set it for remote hubs |
+| --platform-namespace | - | string | weftplane-system | namespace holding the platform CA Secret |
+| --print | - | bool | false | print the install plan without writing the Secret/ConfigMap or running helm |
+| --rolebinding-namespaces | - | stringSlice | [] | namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.3) |
+| --secret-name | - | string | weftplane-bootstrap | bootstrap Secret name |
+| --storage-class | - | string |  | credential PVC StorageClass (computed from the default StorageClass when empty) |
+| --wait | - | bool | false | poll until the cluster reports connected |
+| --wait-timeout | - | duration | 5m0s | timeout for --wait |
+
+### `wftctl agent status`
+
+Show one cluster's agent status
+
+Usage: `wftctl agent status --cluster NAME`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --cluster | - | string |  | cluster name (required) |
+
 ### `wftctl approvals`
 
 Approval inbox and decisions
@@ -74,6 +115,95 @@ List the workspace audit log
 | --limit | - | int | 0 | maximum events to return |
 | --since | - | string |  | events after this RFC3339 time |
 | --until | - | string |  | events before this RFC3339 time (client-side) |
+
+### `wftctl cluster`
+
+Register and manage workload clusters
+
+### `wftctl cluster delete`
+
+Delete a cluster (revokes its agent cert and bootstrap tokens)
+
+Usage: `wftctl cluster delete NAME --yes`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --yes | - | bool | false | skip the confirmation prompt |
+
+### `wftctl cluster identities`
+
+List a cluster's identity mappings
+
+Usage: `wftctl cluster identities --cluster NAME`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --cluster | - | string |  | cluster name (required) |
+
+### `wftctl cluster list`
+
+List registered clusters
+
+### `wftctl cluster map-identity`
+
+Map a k8s principal to a platform user on a cluster
+
+Usage: `wftctl cluster map-identity --cluster NAME --principal P --user-id UUID`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --cluster | - | string |  | cluster name (required) |
+| --principal | - | string |  | raw k8s principal (required) |
+| --user | - | string |  | alias for --user-id |
+| --user-id | - | string |  | platform user UUID from wftctl whoami or the Console (required) |
+
+### `wftctl cluster register`
+
+Register a workload cluster and stage the agent bootstrap material
+
+Usage: `wftctl cluster register --name NAME`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --apiserver-cidr | - | string |  | kube-apiserver CIDR (computed from the control-plane node InternalIP when empty) |
+| --apiserver-port | - | int | 6443 | kube-apiserver port |
+| --chart-version | - | string | 1.0.3 | agent chart version |
+| --hub-cidr | - | string |  | hub egress CIDR (computed from the platform nodes hosting Core pods when empty) |
+| --hub-endpoint | - | string |  | Core hub endpoint host:port (default weftplane-core.<platform-namespace>.svc:9443) |
+| --install | - | bool | false | run helm upgrade --install after staging the bootstrap material |
+| --kubeconfig | - | string |  | kubeconfig path for the target cluster (kubectl default otherwise); also passed to helm |
+| --labels | - | stringArray | [] | cluster label k=v (repeatable) |
+| --name | - | string |  | cluster name (required) |
+| --namespace | - | string | wp-demo | agent install namespace |
+| --platform-kubeconfig | - | string |  | kubeconfig for the platform cluster (default: same as --kubeconfig); set it for remote hubs |
+| --platform-namespace | - | string | weftplane-system | namespace holding the platform CA Secret |
+| --print | - | bool | false | print the install plan without writing the Secret/ConfigMap or running helm |
+| --rolebinding-namespaces | - | stringSlice | [] | namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.3) |
+| --secret-name | - | string | weftplane-bootstrap | bootstrap Secret name |
+| --storage-class | - | string |  | credential PVC StorageClass (computed from the default StorageClass when empty) |
+
+### `wftctl cluster rotate-token`
+
+Rotate a cluster's one-time bootstrap token and stage it
+
+Usage: `wftctl cluster rotate-token NAME --namespace NS [--secret-name S] [--kubeconfig K]`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --kubeconfig | - | string |  | kubeconfig path for the target cluster |
+| --namespace | - | string |  | agent install namespace (required) |
+| --secret-name | - | string | weftplane-bootstrap | bootstrap Secret name |
+
+### `wftctl cluster unmap-identity`
+
+Remove a cluster's identity mapping
+
+Usage: `wftctl cluster unmap-identity --cluster NAME --principal P`
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --cluster | - | string |  | cluster name (required) |
+| --principal | - | string |  | raw k8s principal (required) |
 
 ### `wftctl completion`
 
@@ -284,7 +414,10 @@ Log in to a Core context (device flow by default)
 |---|---|---|---|---|
 | --bootstrap-token | - | bool | false | first-run admin bootstrap; the token is read from stdin or prompt (never argv) |
 | --browser | - | bool | false | authorize via browser + PKCE loopback instead of device flow |
+| --from-cluster | - | bool | false | read the bootstrap token from the weftplane-core-bootstrap Secret via kubectl (never printed) |
 | --issuer | - | string |  | override the context's OIDC issuer |
+| --kubeconfig | - | string |  | kubeconfig path for kubectl (--from-cluster) |
+| --namespace | - | string | weftplane-system | namespace holding the weftplane-core-bootstrap Secret (--from-cluster) |
 | --print-code | - | bool | false | print the device approval screen without opening a browser (SSH/headless) |
 
 ### `wftctl logout`
