@@ -1,5 +1,23 @@
 # weftplane-cli (wftctl) — changelog
 
+## 1.0.6 (2026-12-12)
+
+### Fixed
+
+- `wftctl login` device flow now honors RFC 8628 §3.5 poll responses.
+  The token endpoint reports `authorization_pending`, `slow_down`,
+  `expired_token`, and `access_denied` as HTTP 400 with a JSON `error`
+  body; the CLI previously treated every non-200 response as a fatal
+  transport error, so it aborted on the first `authorization_pending`
+  and device-flow login never completed against a compliant IdP (for
+  example Dex v2.46). The poll loop now parses HTTP 200 and HTTP 400
+  responses through the existing error-code switch, so pending polls
+  continue, `slow_down` keeps its 5-second backoff, and expiry/denial
+  report their specific errors. Any other status (for example HTTP 500)
+  remains a hard error and is never mistaken for a pending poll. The
+  PKCE token-exchange path keeps its strict HTTP 200 requirement; no
+  command-contract changes (`c10-v1`).
+
 ## 1.0.5 (2026-12-12)
 
 - `wftctl login` now requests the `groups` scope when the issuer's
