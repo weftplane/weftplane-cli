@@ -363,6 +363,8 @@ The device-flow hardening behaviors are specified here as binding requirements: 
 ```
 wftctl                        IdP (Dex / BYO-OIDC)              Core (C1)
   │ POST /device_authorization │                                │
+  │  + PKCE S256 when the IdP  │                                │
+  │  advertises it             │                                │
   ├───────────────────────────▶│ device_code, user_code,        │
   │  check expires_in ≤ 900 s  │ verification_uri(+complete),   │
   │  (refuse otherwise)        │ interval                       │
@@ -388,7 +390,9 @@ SECURITY NOTICE: Weftplane will never ask you to approve a login you did not sta
 If you did not run 'wftctl login' yourself, do not approve this request — close this page.
 ```
 
-The notice text is fixed — it is not translatable or localizable — so it stays greppable in security training. The `verification_uri` is used **exactly** as returned by the IdP (never reconstructed from parts — RFC 8628 §3.2 and anti-phishing: a malicious `verification_uri` from the IdP response is the IdP's responsibility, but the CLI must not "helpfully" normalize it). `--print-code` renders the same block without attempting to open a browser (SSH/headless).
+The notice text is fixed — it is not translatable or localizable — so it stays greppable in security training. The `verification_uri` is used **exactly** as returned by the IdP (never reconstructed from parts — RFC 8628 §3.2 and anti-phishing: a malicious `verification_uri` from the IdP response is the IdP's responsibility, but the CLI must not "helpfully" normalize it). `--print-code` renders the same block immediately, before polling starts, without attempting to open a browser (SSH/headless), so the user code is visible while the flow is pending.
+
+**Device-flow PKCE:** when discovery advertises `code_challenge_methods_supported` containing `S256`, the device authorization request carries `code_challenge` and `code_challenge_method=S256`, and the token poll carries the matching `code_verifier`. This is required by IdPs that enforce PKCE on the device grant (for example Keycloak with `pkce.code.challenge.method=S256`); against such a client, omitting PKCE fails with `Missing parameter: code_challenge_method`. IdPs that do not advertise PKCE receive the request unchanged.
 
 **Device-code lifetime:** the CLI reads `expires_in` from the device-authorization response and **refuses to proceed if `expires_in` > 900 s**, printing the offending value and the issuer — an IdP configured with longer-lived device codes violates the platform's device-flow requirements and the login cannot paper over it. Polling stops at expiry with exit 1 and a message pointing at re-running `login`; `interval` is honored with exponential backoff on `slow_down`/`authorization_pending` per RFC 8628 §3.5.
 
