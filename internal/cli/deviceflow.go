@@ -26,6 +26,21 @@ type oidcDiscovery struct {
 	TokenEndpoint               string   `json:"token_endpoint"`
 	AuthorizationEndpoint       string   `json:"authorization_endpoint"`
 	ScopesSupported             []string `json:"scopes_supported"`
+	CodeChallengeMethods        []string `json:"code_challenge_methods_supported"`
+}
+
+// supportsPKCES256 reports whether the issuer advertises PKCE S256. Device
+// authorization sends PKCE only when the issuer advertises it: IdPs that
+// enforce PKCE on public clients (e.g. Keycloak with
+// pkce.code.challenge.method=S256) reject the device request otherwise,
+// while issuers that do not advertise it must see an unchanged request.
+func supportsPKCES256(d *oidcDiscovery) bool {
+	for _, m := range d.CodeChallengeMethods {
+		if m == "S256" {
+			return true
+		}
+	}
+	return false
 }
 
 // loginScope returns the interactive-login scope. The groups scope is
@@ -115,14 +130,19 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-func ApprovalScreen(sb *syncBuffer, contextName, server, openURL, userCode string, expiresInSeconds int) {
-	fmt.Fprintf(sb, "Weftplane login — context '%s' → %s\n", contextName, server)
-	fmt.Fprintf(sb, "Open:  %s (code: %s)\n", openURL, userCode)
-	fmt.Fprintf(sb, "This code expires in %d minutes.\n", expiresInSeconds/60)
-	sb.WriteString("\n")
-	sb.WriteString("SECURITY NOTICE: Weftplane will never ask you to approve a login you did not start.\n")
-	sb.WriteString("If you did not run 'wftctl login' yourself, do not approve this request — close this page.\n")
+func ApprovalScreen(w io.Writer, contextName, server, openURL, userCode string, expiresInSeconds int) {
+	fmt.Fprintf(w, "Weftplane login — context '%s' → %s\n", contextName, server)
+	fmt.Fprintf(w, "Open:  %s (code: %s)\n", openURL, userCode)
+	fmt.Fprintf(w, "This code expires in %d minutes.\n", expiresInSeconds/60)
+	io.WriteString(w, "\n")
+	io.WriteString(w, "SECURITY NOTICE: Weftplane will never ask you to approve a login you did not start.\n")
+	io.WriteString(w, "If you did not run 'wftctl login' yourself, do not approve this request — close this page.\n")
 }
+
+// approvalOut is the headless (--print-code) approval destination: emitted
+// immediately so the code is visible while the flow polls, not only after
+// login returns. A seam for tests.
+var approvalOut io.Writer = os.Stderr
 
 // DeviceFlow runs RFC 8628 with the client-side residuals enforced
 // (§6.1): expires_in ≤ 900 refusal, verbatim notice, polling with slow_down
@@ -136,6 +156,17 @@ func DeviceFlow(ctx context.Context, httpc *http.Client, issuer, clientID string
 		return "", fmt.Errorf("issuer %s does not advertise device_authorization_endpoint", issuer)
 	}
 	form := url.Values{"client_id": {clientID}, "scope": {loginScope(disc)}}
+	var verifier string
+	if supportsPKCES256(disc) {
+		v, err := randomB64(32)
+		if err != nil {
+			return "", err
+		}
+		verifier = v
+		sum := sha256.Sum256([]byte(v))
+		form.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
+		form.Set("code_challenge_method", "S256")
+	}
 	resp, err := httpPostForm(ctx, httpc, disc.DeviceAuthorizationEndpoint, form)
 	if err != nil {
 		return "", err
@@ -163,7 +194,11 @@ func DeviceFlow(ctx context.Context, httpc *http.Client, issuer, clientID string
 	if openURI == "" {
 		openURI = da.VerificationURI
 	}
-	ApprovalScreen(sb, contextName, server, openURI, da.UserCode, da.ExpiresIn)
+	if printCode {
+		ApprovalScreen(approvalOut, contextName, server, openURI, da.UserCode, da.ExpiresIn)
+	} else {
+		ApprovalScreen(sb, contextName, server, openURI, da.UserCode, da.ExpiresIn)
+	}
 	if !printCode && isTTY() {
 		if openURI == da.VerificationURIComplete {
 			_ = openBrowser(openURI)
@@ -178,7 +213,7 @@ func DeviceFlow(ctx context.Context, httpc *http.Client, issuer, clientID string
 	cur := interval
 	for time.Now().Before(deadline) {
 		deviceSleep(time.Duration(cur) * time.Second)
-		tok, err := pollDeviceToken(ctx, httpc, disc.TokenEndpoint, da.DeviceCode, clientID)
+		tok, err := pollDeviceToken(ctx, httpc, disc.TokenEndpoint, da.DeviceCode, clientID, verifier)
 		if err != nil {
 			return "", err
 		}
@@ -207,11 +242,14 @@ type tokenResp struct {
 	ErrDesc     string `json:"error_description"`
 }
 
-func pollDeviceToken(ctx context.Context, httpc *http.Client, tokenEndpoint, deviceCode, clientID string) (*tokenResp, error) {
+func pollDeviceToken(ctx context.Context, httpc *http.Client, tokenEndpoint, deviceCode, clientID, verifier string) (*tokenResp, error) {
 	form := url.Values{
 		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
 		"device_code": {deviceCode},
 		"client_id":   {clientID},
+	}
+	if verifier != "" {
+		form.Set("code_verifier", verifier)
 	}
 	body, status, err := httpPostFormStatus(ctx, httpc, tokenEndpoint, form)
 	if err != nil {
