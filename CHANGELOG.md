@@ -1,5 +1,22 @@
 # weftplane-cli (wftctl) — changelog
 
+## 1.0.7 (2026-12-16)
+
+### Fixed
+
+- `wftctl login` device flow now sends PKCE S256 when the issuer's
+  discovery advertises `code_challenge_methods_supported`. The device
+  authorization request carries `code_challenge` and
+  `code_challenge_method=S256`, and the token poll carries the matching
+  `code_verifier`. IdPs that enforce PKCE on the device grant — for
+  example Keycloak with `pkce.code.challenge.method=S256` — previously
+  rejected the request with `Missing parameter: code_challenge_method`.
+  IdPs that do not advertise PKCE receive the request unchanged.
+- `wftctl login --print-code` now renders the approval screen immediately,
+  before polling, instead of buffering it until login returns, so the
+  user code is visible while the flow is pending. No command-contract
+  changes (`c10-v1`).
+
 ## 1.0.6 (2026-12-12)
 
 ### Fixed

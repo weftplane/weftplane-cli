@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -27,12 +28,16 @@ type stubIdP struct {
 	srv *httptest.Server
 	mu  sync.Mutex
 	// tokenIdx advances across token POSTs so tests script the poll sequence.
-	tokenIdx       int
-	tokenCalls     int
-	authzBody      string
-	tokenResponses []stubTokenResponse // consumed per token POST
-	scopes         []string            // advertised scopes_supported; nil omits the field
-	deviceScope    string              // scope the device authorization request carried
+	tokenIdx        int
+	tokenCalls      int
+	authzBody       string
+	tokenResponses  []stubTokenResponse // consumed per token POST
+	scopes          []string            // advertised scopes_supported; nil omits the field
+	pkceMethods     []string            // advertised code_challenge_methods_supported; nil omits the field
+	deviceScope     string              // scope the device authorization request carried
+	deviceChallenge string              // code_challenge the device authorization request carried
+	deviceMethod    string              // code_challenge_method the device authorization request carried
+	tokenVerifier   string              // code_verifier the token poll carried
 }
 
 func newStubIdP(t *testing.T, authzBody string, tokenBodies ...string) *stubIdP {
@@ -59,12 +64,17 @@ func newStubIdPWithResponses(t *testing.T, scopes []string, authzBody string, to
 		if p.scopes != nil {
 			doc["scopes_supported"] = p.scopes
 		}
+		if p.pkceMethods != nil {
+			doc["code_challenge_methods_supported"] = p.pkceMethods
+		}
 		json.NewEncoder(w).Encode(doc)
 	})
 	mux.HandleFunc("/device", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		p.mu.Lock()
 		p.deviceScope = r.FormValue("scope")
+		p.deviceChallenge = r.FormValue("code_challenge")
+		p.deviceMethod = r.FormValue("code_challenge_method")
 		p.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, p.authzBody)
@@ -75,6 +85,7 @@ func newStubIdPWithResponses(t *testing.T, scopes []string, authzBody string, to
 		idx := p.tokenIdx
 		p.tokenIdx++
 		p.tokenCalls++
+		p.tokenVerifier = r.FormValue("code_verifier")
 		p.mu.Unlock()
 		if idx >= len(p.tokenResponses) {
 			idx = len(p.tokenResponses) - 1
@@ -138,7 +149,7 @@ func TestDeviceFlowShowsVerbatimNotice(t *testing.T) {
 	defer func() { deviceSleep = old }()
 
 	sb := newSyncBuffer()
-	_, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example")
+	_, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", false, sb, "test", "https://core.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +163,39 @@ func TestDeviceFlowShowsVerbatimNotice(t *testing.T) {
 		if !strings.Contains(sb.String(), want) {
 			t.Errorf("approval screen missing %q", want)
 		}
+	}
+}
+
+// --print-code must emit the approval screen before the first poll: a
+// headless user cannot approve a code that is buffered until login returns.
+func TestDeviceFlowPrintCodeEmitsApprovalBeforePolling(t *testing.T) {
+	p := newStubIdP(t,
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+		`{"error":"authorization_pending"}`,
+		`{"id_token":"x.y.z"}`)
+	oldSleep := deviceSleep
+	oldOut := approvalOut
+	var out bytes.Buffer
+	var atFirstPoll string
+	approvalOut = &out
+	deviceSleep = func(time.Duration) {
+		if atFirstPoll == "" {
+			atFirstPoll = out.String()
+		}
+	}
+	defer func() { deviceSleep = oldSleep; approvalOut = oldOut }()
+
+	sb := newSyncBuffer()
+	if _, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ABCD-EFGH", "SECURITY NOTICE"} {
+		if !strings.Contains(atFirstPoll, want) {
+			t.Errorf("approval screen not emitted before first poll: missing %q", want)
+		}
+	}
+	if strings.Contains(sb.String(), "SECURITY NOTICE") {
+		t.Fatal("approval screen buffered for --print-code (would duplicate after login)")
 	}
 }
 
@@ -319,6 +363,57 @@ func TestDeviceFlowScope(t *testing.T) {
 				t.Fatalf("device authorization scope = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Keycloak with pkce.code.challenge.method=S256 rejects the device
+// authorization request unless it carries a PKCE challenge, and rejects the
+// token poll unless it carries the matching verifier.
+func TestDeviceFlowSendsPKCEWhenAdvertised(t *testing.T) {
+	p := newStubIdPWithScopes(t, []string{"openid", "offline_access", "groups"},
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+		`{"id_token":"x.y.z"}`)
+	p.pkceMethods = []string{"plain", "S256"}
+	old := deviceSleep
+	deviceSleep = func(time.Duration) {}
+	defer func() { deviceSleep = old }()
+
+	sb := newSyncBuffer()
+	if _, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example"); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	challenge, method, verifier := p.deviceChallenge, p.deviceMethod, p.tokenVerifier
+	p.mu.Unlock()
+	if challenge == "" || method != "S256" {
+		t.Fatalf("device authorization PKCE = %q/%q, want non-empty/S256", challenge, method)
+	}
+	if verifier == "" {
+		t.Fatal("token poll carried no code_verifier")
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	if got := base64.RawURLEncoding.EncodeToString(sum[:]); got != challenge {
+		t.Fatalf("code_verifier does not match challenge: %q vs %q", got, challenge)
+	}
+}
+
+func TestDeviceFlowOmitsPKCEWhenNotAdvertised(t *testing.T) {
+	p := newStubIdP(t,
+		`{"device_code":"dc1","user_code":"ABCD-EFGH","verification_uri":"https://idp.example/activate","expires_in":600,"interval":1}`,
+		`{"id_token":"x.y.z"}`)
+	old := deviceSleep
+	deviceSleep = func(time.Duration) {}
+	defer func() { deviceSleep = old }()
+
+	sb := newSyncBuffer()
+	if _, err := DeviceFlow(context.Background(), p.srv.Client(), p.srv.URL, "wftctl", true, sb, "test", "https://core.example"); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	challenge, method, verifier := p.deviceChallenge, p.deviceMethod, p.tokenVerifier
+	p.mu.Unlock()
+	if challenge != "" || method != "" || verifier != "" {
+		t.Fatalf("PKCE sent without advertisement: challenge=%q method=%q verifier=%q", challenge, method, verifier)
 	}
 }
 
