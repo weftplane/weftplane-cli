@@ -1,6 +1,6 @@
 # weftplane-cli (wftctl) — changelog
 
-## 1.0.7 (unreleased)
+## 1.0.7 (2026-12-16)
 
 ### Fixed
 
