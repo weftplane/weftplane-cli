@@ -55,7 +55,7 @@ channels: [stable, beta, stable]
 layers:
   instructions: instructions.md
   readme: README.md
-`, map[string]string{"instructions.md": instr, "readme.md": readme})
+`, map[string]string{"instructions.md": instr, "README.md": readme})
 	b, err := LoadBundle(path)
 	if err != nil {
 		t.Fatal(err)
