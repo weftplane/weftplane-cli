@@ -1,0 +1,82 @@
+{
+  "name": "sample-fleet",
+  "namespace": "nsa",
+  "generation": 2,
+  "resourceVersion": "43",
+  "releaseRef": {
+    "name": "demo-b"
+  },
+  "placement": {
+    "clusterSelector": {
+      "matchLabels": {
+        "region": "us-east"
+      }
+    },
+    "strategy": {
+      "steps": [
+        {
+          "pauseDuration": "30s",
+          "targetPercent": 50
+        }
+      ],
+      "type": "RollingUpdate"
+    }
+  },
+  "status": {
+    "observedGeneration": 2,
+    "decisionId": "0190cccc-8888-7888-8888-0000000000d1",
+    "conditions": [
+      {
+        "type": "Placed",
+        "status": "False",
+        "observedGeneration": 2,
+        "lastTransitionTime": "2026-11-18T00:00:00Z",
+        "reason": "RolloutAborted",
+        "message": "rollout aborted by operator"
+      },
+      {
+        "type": "RolloutAborted",
+        "status": "True",
+        "observedGeneration": 2,
+        "lastTransitionTime": "2026-11-18T00:00:00Z",
+        "reason": "AbortedByOperator",
+        "message": "rollback requested"
+      }
+    ],
+    "perCluster": [
+      {
+        "cluster": "cluster-a",
+        "revision": 1,
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "observedGeneration": 1,
+            "lastTransitionTime": "2026-11-17T23:50:00Z",
+            "reason": "AllChecksPassed",
+            "message": "agent ready"
+          }
+        ]
+      },
+      {
+        "cluster": "cluster-b",
+        "revision": 1,
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "observedGeneration": 2,
+            "lastTransitionTime": "2026-11-18T00:00:00Z",
+            "reason": "AllChecksPassed",
+            "message": "reverted"
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": {
+    "agents.weftplane.io/fleet-abort": "2:rollback",
+    "team": "platform"
+  },
+  "createdAt": "2026-11-17T23:00:00Z"
+}

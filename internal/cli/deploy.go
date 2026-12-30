@@ -184,7 +184,7 @@ func newDeployCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&o.Namespace, "namespace", "n", "", "target namespace for confirmation and addressing")
 	cmd.Flags().StringVarP(&o.Project, "project", "p", "", "project (defaults to the namespace)")
 	cmd.Flags().StringVar(&o.Name, "name", "", "release name (defaults to the artifact name)")
-	cmd.Flags().StringVar(&o.Cluster, "cluster", "", "target cluster (Core routes; the CLI never interprets it)")
+	cmd.Flags().StringVar(&o.Cluster, "cluster", "", "target cluster for agent releases (passed unchanged as target.cluster; Core currently rejects non-empty values with 422 validation-failed because placement routing is not yet implemented; deploy mcp --cluster is refused locally)")
 	cmd.Flags().StringVar(&o.ValuesFile, "values-file", "", "values file (secretKeyRef passthrough; secret-shaped literal keys warn)")
 	cmd.Flags().IntVar(&o.Replicas, "replicas", -1, "replicas 0..99 (spec bounds)")
 	cmd.Flags().BoolVar(&o.Wait, "wait", false, "poll describe until Ready=True or timeout")

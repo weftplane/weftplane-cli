@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -20,6 +21,16 @@ const (
 	FormatJSON  Format = "json"
 	FormatYAML  Format = "yaml"
 )
+
+// ValidateFormat rejects unsupported --output values instead of silently
+// falling back to table rendering.
+func ValidateFormat(f string) error {
+	switch Format(f) {
+	case FormatTable, FormatJSON, FormatYAML:
+		return nil
+	}
+	return fmt.Errorf("invalid output format %q (expected table, json, or yaml)", f)
+}
 
 // Options carries the per-run output settings resolved from flags/env/config.
 type Options struct {
@@ -102,11 +113,22 @@ func (t *Table) WriteTo(o *Options, w io.Writer) error {
 	if len(t.Rows) == 0 {
 		return nil
 	}
-	widths := make([]int, len(t.Headers))
+	headers := make([]string, len(t.Headers))
 	for i, h := range t.Headers {
+		headers[i] = Sanitize(h)
+	}
+	rows := make([][]string, len(t.Rows))
+	for i, row := range t.Rows {
+		rows[i] = make([]string, len(row))
+		for j, c := range row {
+			rows[i][j] = Sanitize(c)
+		}
+	}
+	widths := make([]int, len(headers))
+	for i, h := range headers {
 		widths[i] = len(h)
 	}
-	for _, row := range t.Rows {
+	for _, row := range rows {
 		for i, c := range row {
 			if i < len(widths) && len(c) > widths[i] {
 				widths[i] = len(c)
@@ -119,14 +141,14 @@ func (t *Table) WriteTo(o *Options, w io.Writer) error {
 	}
 	trunc := o.Width > 0 && !o.Machine()
 	var b strings.Builder
-	for i, c := range t.Headers {
+	for i, c := range headers {
 		b.WriteString(pad(c, widths[i], false))
-		if i < len(t.Headers)-1 {
+		if i < len(headers)-1 {
 			b.WriteString("  ")
 		}
 	}
 	b.WriteString("\n")
-	for _, row := range t.Rows {
+	for _, row := range rows {
 		for i, c := range row {
 			if i >= len(widths) {
 				break
@@ -199,26 +221,43 @@ func FacetFooter(w io.Writer, facets map[string]map[string]int) error {
 	if len(facets) == 0 {
 		return nil
 	}
-	groups := make([]string, 0, len(facets))
-	for g := range facets {
-		groups = append(groups, g)
+	type facetGroup struct {
+		raw, clean string
+		vals       map[string]int
 	}
-	sortStrings(groups)
+	groups := make([]facetGroup, 0, len(facets))
+	for g, vals := range facets {
+		groups = append(groups, facetGroup{raw: g, clean: Sanitize(g), vals: vals})
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].clean != groups[j].clean {
+			return groups[i].clean < groups[j].clean
+		}
+		return groups[i].raw < groups[j].raw
+	})
 	parts := make([]string, 0, len(groups))
 	for _, g := range groups {
-		vals := facets[g]
-		names := make([]string, 0, len(vals))
-		for n := range vals {
-			names = append(names, n)
+		type facetValue struct {
+			raw, clean string
+			count      int
 		}
-		sortStrings(names)
+		values := make([]facetValue, 0, len(g.vals))
+		for n, count := range g.vals {
+			values = append(values, facetValue{raw: n, clean: Sanitize(n), count: count})
+		}
+		sort.Slice(values, func(i, j int) bool {
+			if values[i].clean != values[j].clean {
+				return values[i].clean < values[j].clean
+			}
+			return values[i].raw < values[j].raw
+		})
 		var b strings.Builder
-		b.WriteString(g + " ")
-		for i, n := range names {
+		b.WriteString(g.clean + " ")
+		for i, v := range values {
 			if i > 0 {
 				b.WriteString(" ")
 			}
-			fmt.Fprintf(&b, "%s=%d", n, vals[n])
+			fmt.Fprintf(&b, "%s=%d", v.clean, v.count)
 		}
 		parts = append(parts, b.String())
 	}

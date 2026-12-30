@@ -1,0 +1,38 @@
+{
+  "items": [
+    {
+      "name": "sample-fleet",
+      "namespace": "nsa",
+      "generation": 2,
+      "resourceVersion": "42",
+      "releaseRef": {"name": "demo-b"},
+      "placement": {"clusterSelector": {"matchLabels": {"region": "us-east"}}},
+      "status": {
+        "observedGeneration": 2,
+        "decisionId": "0190cccc-8888-7888-8888-0000000000d1",
+        "conditions": [
+          {"type": "Placed", "status": "True", "reason": "AllTargetsAcked", "message": "all target clusters acknowledged revision 2", "lastTransitionTime": "2026-11-18T00:00:00Z", "observedGeneration": 2},
+          {"type": "RolloutAborted", "status": "False", "reason": "RolloutActive", "message": "rollout in progress", "lastTransitionTime": "2026-11-18T00:00:00Z", "observedGeneration": 2}
+        ]
+      },
+      "createdAt": "2026-11-17T23:00:00Z"
+    },
+    {
+      "name": "edge-fleet",
+      "namespace": "edge",
+      "generation": 1,
+      "releaseRef": {"name": "demo-c"},
+      "placement": {},
+      "status": {
+        "observedGeneration": 1,
+        "conditions": [
+          {"type": "Placed", "status": "False", "reason": "WaitingForAck", "message": "waiting for cluster acknowledgement", "lastTransitionTime": "2026-11-17T23:30:00Z", "observedGeneration": 1},
+          {"type": "RolloutAborted", "status": "True", "reason": "AbortedByOperator", "message": "aborted", "lastTransitionTime": "2026-11-17T23:40:00Z", "observedGeneration": 1}
+        ]
+      },
+      "createdAt": "2026-11-17T23:00:00Z"
+    }
+  ],
+  "nextCursor": null,
+  "totalEstimate": 2
+}

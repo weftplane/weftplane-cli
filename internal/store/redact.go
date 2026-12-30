@@ -17,6 +17,10 @@ var (
 	leakRe   = regexp.MustCompile(`wfp_(?:srt_)?[A-Za-z0-9_-]{9,}`)
 	authzRe  = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*)(bearer\s+)?[A-Za-z0-9._~+/=-]+`)
 	cookieRe = regexp.MustCompile(`(?i)(set-cookie\s*[:=]\s*)[^\s;]+`)
+	// Opaque short-lived link tokens (dashboard links) are not necessarily
+	// JWT/wfp-shaped; scrub them by field/query key so verbose logs stay safe.
+	jsonTokenRe  = regexp.MustCompile(`(?i)("(?:token|access_token|refresh_token|id_token)"\s*:\s*")([^"]*)(")`)
+	queryTokenRe = regexp.MustCompile(`(?i)([?&](?:slt|token|access_token)=)([^&\s#"]+)`)
 )
 
 // PrefixLen is the prefix length kept for redacted tokens (D-core §7.6:
@@ -34,6 +38,14 @@ func Redact(s string) string {
 	})
 	s = authzRe.ReplaceAllString(s, "${1}[REDACTED]")
 	s = cookieRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s = jsonTokenRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := jsonTokenRe.FindStringSubmatch(m)
+		return parts[1] + prefixOf(parts[2]) + parts[3]
+	})
+	s = queryTokenRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := queryTokenRe.FindStringSubmatch(m)
+		return parts[1] + prefixOf(parts[2])
+	})
 	return s
 }
 

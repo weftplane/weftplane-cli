@@ -143,7 +143,9 @@ type DeployArtifact struct {
 	Channel string `json:"channel,omitempty"`
 }
 
-// DeployTarget carries cluster routing (Core-owned semantics) and replicas.
+// DeployTarget carries the pass-through cluster target and replicas. Cluster is
+// passed unchanged, but Core currently rejects a non-empty target.cluster with
+// 422 validation-failed (no Fleet placement routing yet); replicas is Core-owned.
 type DeployTarget struct {
 	Cluster  string `json:"cluster,omitempty"`
 	Replicas *int32 `json:"replicas,omitempty"`

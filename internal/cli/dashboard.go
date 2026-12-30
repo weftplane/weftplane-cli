@@ -6,9 +6,10 @@ package cli
 // verbatim, never parsed or validated client-side; scope denials are the
 // server's error body surfaced verbatim (no client-side scope logic).
 // QueryErrorRate is internal-class (sa/fleet allowlist) and deliberately
-// unreachable from these verbs. Link mode is not implemented:
-// design-console.md does not yet exist, so there is no mint endpoint and no
-// URL shape to use.
+// unreachable from these verbs. Link mode (--link --view) mints a short-lived
+// Console deep link through Core POST /v1/workspaces/{workspace}/dashboard/links;
+// the token is printed once as opaque output, never parsed or stored, and
+// verbose logging redacts credential-shaped values.
 
 import (
 	"context"
@@ -17,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -30,6 +32,11 @@ import (
 	"github.com/weftplane/weftplane-cli/internal/output"
 )
 
+const dashboardLinkViews = "/lens/traces, /lens/usage, /lens/cost, /lens/reconciliation, /lens/deploy-events"
+
+// dashboardOpenBrowser is a test seam; the browser launch is best-effort.
+var dashboardOpenBrowser = openBrowser
+
 func newDashboardCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "dashboard",
@@ -38,7 +45,34 @@ func newDashboardCmd() *cobra.Command {
 	o := &lensOpts{}
 	registerLensWindowFlags(cmd, o)
 	cmd.Flags().StringSliceVar(&o.GroupBy, "group-by", nil, "rollup dimension: project|release|day|model (repeatable; the cost route ignores model)")
-	cmd.RunE = func(c *cobra.Command, _ []string) error {
+	var link bool
+	var view string
+	cmd.Flags().BoolVar(&link, "link", false, "mint a short-lived Console deep link instead of querying Lens")
+	cmd.Flags().StringVar(&view, "view", "", "allowlisted Console view path for --link: "+dashboardLinkViews)
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		if link {
+			if len(args) > 1 {
+				return exitErr(output.ExitError, errors.New("dashboard --link accepts at most one view"))
+			}
+			if len(args) == 1 {
+				if view != "" {
+					return exitErr(output.ExitError, errors.New("specify the view once: use --view or the positional argument"))
+				}
+				view = args[0]
+			}
+			if strings.TrimSpace(view) == "" {
+				return exitErr(output.ExitError, fmt.Errorf("--view is required with --link (allowlisted views: %s)", dashboardLinkViews))
+			}
+			return Run(func(rt *Runtime) error {
+				return runDashboardLink(rt, c.Context(), view)
+			})
+		}
+		if view != "" {
+			return exitErr(output.ExitError, errors.New("--view requires --link"))
+		}
+		if len(args) > 0 {
+			return exitErr(output.ExitError, errors.New("unexpected arguments (use dashboard --link --view <view> for link mode)"))
+		}
 		return Run(func(rt *Runtime) error {
 			return runDashboardOverview(rt, c.Context(), o)
 		})
@@ -51,6 +85,36 @@ func newDashboardCmd() *cobra.Command {
 		newDashboardReconciliationCmd(),
 	)
 	return cmd
+}
+
+func runDashboardLink(rt *Runtime, ctx context.Context, view string) error {
+	if err := requireServer(rt); err != nil {
+		return err
+	}
+	ws, err := workspaceOrErr(rt)
+	if err != nil {
+		return err
+	}
+	link, err := rt.Client.CreateDashboardLink(ctx, ws, view)
+	if err != nil {
+		return PrintProblem(rt, err)
+	}
+	err = output.EmitResult(rt.Out, func(w io.Writer) error {
+		linkURL := link.URL
+		if linkURL == "" {
+			linkURL = "-"
+		}
+		t := &output.Table{Headers: []string{"WORKSPACE", "VIEW", "EXPIRES", "URL", "TOKEN"}}
+		t.Rows = [][]string{{link.Workspace, link.View, link.ExpiresAt, linkURL, link.Token}}
+		return t.WriteTo(rt.Out, w)
+	}, link)
+	if err != nil {
+		return err
+	}
+	if rt.Out.IsTTY && !rt.Out.Machine() && link.URL != "" {
+		_ = dashboardOpenBrowser(link.URL)
+	}
+	return nil
 }
 
 // lensOpts carries the shared Lens query flags; each verb registers the

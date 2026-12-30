@@ -97,15 +97,25 @@ List the workspace approval inbox
 
 Audit views over Core's hash-chained log
 
+Table columns (human output): verify: RESULT, VERIFIED ROWS, INTERRUPTED, ANCHORED, MODE, HEAD ID, HEAD HASH, LAST ANCHORED
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --verify | - | bool | false | verify the audit hash chain (PA/AU; GET /v1/audit/verify) |
+
 ### `wftctl audit get`
 
 Show one audit event
 
 Usage: `wftctl audit get <event-id>`
 
+Table columns (human output): (Lens-pending; no per-event read route in the Core contract)
+
 ### `wftctl audit list`
 
 List the workspace audit log
+
+Table columns (human output): TIME, ACTOR, ACTION, RESOURCE, OUTCOME
 
 | Flag | Shorthand | Type | Default | Description |
 |---|---|---|---|---|
@@ -115,6 +125,10 @@ List the workspace audit log
 | --limit | - | int | 0 | maximum events to return |
 | --since | - | string |  | events after this RFC3339 time |
 | --until | - | string |  | events before this RFC3339 time (client-side) |
+
+### `wftctl audit verify`
+
+Verify the audit hash chain (PA/AU; GET /v1/audit/verify)
 
 ### `wftctl cluster`
 
@@ -265,13 +279,17 @@ Usage: `wftctl context use <name>`
 
 Token usage, cost, trace and reconciliation views over the Lens query API
 
+Table columns (human output): link: WORKSPACE, VIEW, EXPIRES, URL, TOKEN — terminal overview table; subcommands have their own tables
+
 | Flag | Shorthand | Type | Default | Description |
 |---|---|---|---|---|
 | --cursor | - | string |  | resume from a previous page's nextPageToken (one page) |
 | --group-by | - | stringSlice | [] | rollup dimension: project\|release\|day\|model (repeatable; the cost route ignores model) |
 | --limit | - | int32 | 0 | maximum rows (server page size when 0) |
+| --link | - | bool | false | mint a short-lived Console deep link instead of querying Lens |
 | --since | - | string |  | window start, RFC3339 (ts >= start) |
 | --until | - | string |  | window end, RFC3339 (ts < end) |
+| --view | - | string |  | allowlisted Console view path for --link: /lens/traces, /lens/usage, /lens/cost, /lens/reconciliation, /lens/deploy-events |
 
 ### `wftctl dashboard cost`
 
@@ -346,7 +364,7 @@ Table columns (human output): (resolve → create stages; release line or proble
 |---|---|---|---|---|
 | --arg | - | stringArray | [] | mcp: args for --image/--stdio (repeatable) |
 | --capability | - | stringSlice | [] | mcp: capabilities from tools\|resources\|prompts\|sampling\|roots (repeatable) |
-| --cluster | - | string |  | target cluster (Core routes; the CLI never interprets it) |
+| --cluster | - | string |  | target cluster for agent releases (passed unchanged as target.cluster; Core currently rejects non-empty values with 422 validation-failed because placement routing is not yet implemented; deploy mcp --cluster is refused locally) |
 | --command | - | stringArray | [] | mcp: entrypoint override for --image (repeatable) |
 | --description | - | string |  | mcp: description override |
 | --image | - | string |  | mcp: container image <host>/path:tag (the CLI resolves the digest from the tag) |
@@ -374,6 +392,31 @@ Table columns (human output): (CR summary, conditions, events, agentdefinition)
 |---|---|---|---|---|
 | --namespace | -n | string |  | release namespace |
 
+### `wftctl fleet`
+
+Inspect AgentFleet rollouts and abort a rollout through Core
+
+### `wftctl fleet abort`
+
+Abort an AgentFleet rollout through Core (optionally reverting already-shipped clusters)
+
+Usage: `wftctl fleet abort <name> [--rollback] [--yes]`
+
+Table columns (human output): (plan line and confirmation; Fleet summary plus per-cluster table, or Fleet object in machine output)
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --rollback | - | bool | false | also request reverting clusters already shipped to the previous revision |
+| --yes | - | bool | false | skip the confirmation prompt |
+
+### `wftctl fleet status`
+
+Show AgentFleet rollout status (all fleets, or one fleet with per-cluster progress)
+
+Usage: `wftctl fleet status [name]`
+
+Table columns (human output): list: NAME, NAMESPACE, RELEASE, GENERATION, OBSERVED, PLACED, ROLLOUT — detail: summary lines plus per-cluster table CLUSTER, REVISION, WAVE, CONDITION, ACK AGE
+
 ### `wftctl get`
 
 List releases or their deployment facts
@@ -386,6 +429,161 @@ Table columns (human output): agents: NAME, NAMESPACE, ARTIFACT, VERSION, ADAPTE
 |---|---|---|---|---|
 | --all-projects | - | bool | false | list across all namespaces |
 | --namespace | -n | string |  | narrow to one namespace (client-side) |
+
+### `wftctl iam`
+
+Workspace, role-binding, service-account, and API-token administration
+
+### `wftctl iam api-tokens`
+
+Manage service-account API tokens (wfp_)
+
+### `wftctl iam api-tokens create`
+
+Create an API token (the new token is shown once on an interactive terminal)
+
+Table columns (human output): ID, SA, NAME, PREFIX, EXPIRES, CREATED (token shown once on an interactive terminal)
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --expires-in | - | string |  | token lifetime (e.g. 90d, 720h; default Core 90d, max 365d) |
+| --name | - | string | default | token name |
+| --sa | - | string |  | service-account id (required) |
+
+### `wftctl iam api-tokens delete`
+
+Revoke an API token (destructive; requires --yes or a TTY confirmation)
+
+Usage: `wftctl iam api-tokens delete <token-id>`
+
+Table columns (human output): (deleted confirmation line; problem+json on failure)
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --sa | - | string |  | service-account id (optional; resolved from the token id when omitted) |
+| --yes | -y | bool | false | confirm deletion without prompting |
+
+### `wftctl iam api-tokens list`
+
+List API token metadata (prefix only; never the secret)
+
+Table columns (human output): SA, ID, NAME, PREFIX, EXPIRES, LAST USED, CREATED
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --cursor | - | string |  | resume from a previous page's nextCursor |
+| --limit | - | int | 0 | maximum tokens to return |
+| --sa | - | string |  | service-account id (omit to list across the workspace) |
+
+### `wftctl iam api-tokens rotate`
+
+Mint a replacement API token and revoke the old one(s) (CLI-side create+revoke pairing)
+
+Table columns (human output): ID, SA, NAME, PREFIX, EXPIRES, CREATED (token shown once on an interactive terminal)
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --expires-in | - | string |  | new token lifetime (e.g. 90d, 720h; default Core 90d, max 365d) |
+| --name | - | string |  | new token name (default: existing token's name, else "default") |
+| --sa | - | string |  | service-account id (required) |
+| --token-id | - | stringArray | [] | old token id to revoke (repeatable; default: all existing tokens) |
+
+### `wftctl iam bindings`
+
+Manage role bindings
+
+### `wftctl iam bindings grant`
+
+Grant a role binding
+
+Table columns (human output): ID, SCOPE, ROLE, SUBJECT, TARGET, CREATED
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --custom-role-id | - | string |  | custom role UUID (mutually exclusive with --role) |
+| --project | - | string |  | project slug (required for project/resource scope) |
+| --resource | - | string |  | resource kind/namespace/name (resource scope) |
+| --role | - | string |  | built-in role name |
+| --scope | - | string | workspace | binding scope: platform\|workspace\|project\|resource |
+| --subject | - | string |  | subject as {user\|group\|sa}:<uuid> |
+
+### `wftctl iam bindings list`
+
+List role bindings
+
+Table columns (human output): ID, SCOPE, ROLE, SUBJECT, TARGET, CREATED
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --cursor | - | string |  | resume from a previous page's nextCursor |
+| --custom-role-id | - | string |  | custom role UUID (mutually exclusive with --role) |
+| --limit | - | int | 0 | maximum bindings to return |
+| --project | - | string |  | project slug (required for project/resource scope) |
+| --resource | - | string |  | resource kind/namespace/name (resource scope) |
+| --role | - | string |  | built-in role name |
+| --scope | - | string | workspace | binding scope: platform\|workspace\|project\|resource |
+| --subject | - | string |  | subject as {user\|group\|sa}:<uuid> |
+
+### `wftctl iam bindings revoke`
+
+Revoke one role binding by id, or matching bindings by subject/role
+
+Usage: `wftctl iam bindings revoke [<binding-id>]`
+
+Table columns (human output): (revoked confirmation line; problem+json on failure)
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --custom-role-id | - | string |  | custom role UUID (mutually exclusive with --role) |
+| --project | - | string |  | project slug (required for project/resource scope) |
+| --resource | - | string |  | resource kind/namespace/name (resource scope) |
+| --role | - | string |  | built-in role name |
+| --scope | - | string | workspace | binding scope: platform\|workspace\|project\|resource |
+| --subject | - | string |  | subject as {user\|group\|sa}:<uuid> |
+
+### `wftctl iam projects`
+
+Manage workspace projects
+
+### `wftctl iam projects create`
+
+Create a project in the active workspace
+
+Usage: `wftctl iam projects create <name>`
+
+Table columns (human output): ID, NAME, NAMESPACE, STATUS
+
+### `wftctl iam service-accounts`
+
+Manage workspace service accounts
+
+### `wftctl iam service-accounts create`
+
+Create a service account in the active workspace (no default bindings)
+
+Usage: `wftctl iam service-accounts create <name>`
+
+Table columns (human output): ID, WORKSPACE ID, NAME, STATUS, DESCRIPTION, CREATED
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --description | - | string |  | optional service-account description |
+
+### `wftctl iam workspaces`
+
+Manage workspaces
+
+### `wftctl iam workspaces create`
+
+Create a workspace (requires platform-admin scope)
+
+Usage: `wftctl iam workspaces create <name>`
+
+Table columns (human output): ID, NAME, DISPLAY NAME, STATUS
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --display-name | - | string |  | human-readable workspace display name |
 
 ### `wftctl inspect`
 
@@ -474,6 +672,23 @@ Table columns (human output): (digest line, then files written)
 | Flag | Shorthand | Type | Default | Description |
 |---|---|---|---|---|
 | --output-dir | - | string |  | target directory (default ./<type>/<name>) |
+
+### `wftctl render`
+
+Render an AgentRelease manifest locally (child manifests + digest-set)
+
+Table columns (human output): KIND, NAME, NAMESPACE, DIGEST (plus `digest-set: <sha256>` footer)
+
+| Flag | Shorthand | Type | Default | Description |
+|---|---|---|---|---|
+| --file | -f | string |  | AgentRelease manifest (YAML/JSON; may include referenced C4 objects and ConfigMaps; '-' for stdin) |
+| --gateway-endpoint | - | string |  | OpenAI-compatible Gateway endpoint for ModelProfile provider Gateway |
+| --harness-name | - | string | weftplane-default | kagent Harness name the rendered Agent binds to |
+| --output-dir | - | string |  | write one YAML manifest per child plus a digest-set file to DIR |
+| --puller-image | - | string |  | custom-agent bundle-puller image (digest-pinned name@sha256:<64 hex>) |
+| --runtime-image | - | string |  | custom-agent runtime image (digest-pinned name@sha256:<64 hex>) |
+| --stdout | - | bool | false | write rendered child manifests as a multi-document YAML stream to stdout |
+| --values-file | - | string |  | optional values file overlaying spec.values (map of value\|secretKeyRef entries) |
 
 ### `wftctl rollback`
 
@@ -567,7 +782,7 @@ Table columns (human output): PRINCIPAL, TYPE
 
 | Code | Meaning |
 |---|---|
-| 0 | Success (including `422 policy-pending` publish, which exits 0 with a warning) |
+| 0 | Success (including publish `201` responses with `policyPending: true`, which exit 0 with a warning) |
 | 1 | Error: RFC 9457 problem (canonical rendering), verification failed, transport failure |
 | 2 | `inspect --verify` result is **unsigned** (exit 2 is never used for anything else) |
 

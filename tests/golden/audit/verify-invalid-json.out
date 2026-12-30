@@ -1,0 +1,15 @@
+{
+  "valid": false,
+  "headId": null,
+  "headHash": null,
+  "verifiedRows": 0,
+  "interruptedPending": 3,
+  "anchored": false,
+  "lastAnchoredAt": null,
+  "mode": "tail",
+  "brokenAt": "0190cccc-7777-7777-7777-000000000011",
+  "error": "chain hash mismatch",
+  "startedAt": "2026-11-22T10:00:01Z",
+  "finishedAt": "2026-11-22T10:00:02Z",
+  "failureClass": "io.weftplane.audit.verification_failed"
+}

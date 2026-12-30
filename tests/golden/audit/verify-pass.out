@@ -1,0 +1,3 @@
+RESULT  VERIFIED ROWS  INTERRUPTED  ANCHORED  MODE  HEAD ID                               HEAD HASH                                                         LAST ANCHORED
+pass    42             0            true      tail  0190cccc-7777-7777-7777-000000000010  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  2026-11-22T10:00:00Z
+run: 2026-11-22T10:00:01Z .. 2026-11-22T10:00:02Z

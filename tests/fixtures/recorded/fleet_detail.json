@@ -1,0 +1,34 @@
+{
+  "name": "sample-fleet",
+  "namespace": "nsa",
+  "generation": 2,
+  "resourceVersion": "42",
+  "releaseRef": {"name": "demo-b"},
+  "placement": {
+    "clusterSelector": {"matchLabels": {"region": "us-east"}},
+    "overrides": [
+      {"clusterName": "cluster-a", "values": {"replicas": {"value": "2"}}}
+    ],
+    "strategy": {"type": "RollingUpdate", "steps": [{"targetPercent": 50, "pauseDuration": "30s"}]}
+  },
+  "status": {
+    "observedGeneration": 2,
+    "decisionId": "0190cccc-8888-7888-8888-0000000000d1",
+    "conditions": [
+      {"type": "Placed", "status": "True", "reason": "AllTargetsAcked", "message": "all target clusters acknowledged revision 2", "lastTransitionTime": "2026-11-18T00:00:00Z", "observedGeneration": 2},
+      {"type": "RolloutAborted", "status": "False", "reason": "RolloutActive", "message": "rollout in progress", "lastTransitionTime": "2026-11-18T00:00:00Z", "observedGeneration": 2}
+    ],
+    "perCluster": [
+      {"cluster": "cluster-a", "revision": 1, "conditions": [
+        {"type": "Ready", "status": "True", "reason": "AllChecksPassed", "message": "agent ready", "lastTransitionTime": "2026-11-17T23:50:00Z", "observedGeneration": 1},
+        {"type": "Verified", "status": "True", "reason": "SignatureValid", "message": "verified", "lastTransitionTime": "2026-11-17T23:50:00Z", "observedGeneration": 1}
+      ]},
+      {"cluster": "cluster-b", "revision": 2, "conditions": [
+        {"type": "Ready", "status": "False", "reason": "RolloutPending", "message": "waiting for gate", "lastTransitionTime": "2026-11-18T00:00:00Z", "observedGeneration": 2},
+        {"type": "SyncFailed", "status": "False", "reason": "Synced", "message": "sync ok", "lastTransitionTime": "2026-11-17T23:55:00Z", "observedGeneration": 2}
+      ]}
+    ]
+  },
+  "annotations": {"team": "platform"},
+  "createdAt": "2026-11-17T23:00:00Z"
+}

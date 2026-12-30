@@ -109,3 +109,20 @@ func TestContainsCredentialDetectsLive(t *testing.T) {
 		t.Fatal("false positive")
 	}
 }
+
+func TestRedactOpaqueLinkTokens(t *testing.T) {
+	opaque := "opaque-dashboard-link-token-0123456789"
+	got := Redact(`{"token":"` + opaque + `","url":"https://console.weftplane.local/link?slt=` + opaque + `"}`)
+	if strings.Contains(got, opaque) || strings.Contains(got, "3456789") {
+		t.Fatalf("opaque link token survived: %q", got)
+	}
+	if !strings.Contains(got, `"token":"opaque-dashb…"`) {
+		t.Fatalf("JSON token prefix missing: %q", got)
+	}
+	if !strings.Contains(got, `slt=opaque-dashb…`) {
+		t.Fatalf("slt query prefix missing: %q", got)
+	}
+	if short := Redact(`"token":"short"`); short != `"token":"[REDACTED]"` {
+		t.Fatalf("short token not fully redacted: %q", short)
+	}
+}

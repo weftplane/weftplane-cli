@@ -338,6 +338,92 @@ func TestClusterRegisterConflictSuggestsRotate(t *testing.T) {
 	}
 }
 
+func TestClusterRegistrationSendsWorkspaceQuery(t *testing.T) {
+	commands := []struct {
+		name string
+		args []string
+	}{
+		{"cluster register", []string{"cluster", "register", "--name", "prod", "--print"}},
+		{"agent install", []string{"agent", "install", "--cluster", "prod", "--print"}},
+	}
+	workspaces := []struct {
+		name     string
+		configWS string
+		want     string
+	}{
+		{"context workspace", "ws-a", "workspace=ws-a"},
+		{"empty workspace omits query", "", ""},
+	}
+	for _, cmd := range commands {
+		for _, ws := range workspaces {
+			t.Run(cmd.name+"/"+ws.name, func(t *testing.T) {
+				dir := t.TempDir()
+				var gotQuery, gotPath string
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost && r.URL.Path == "/v1/clusters" {
+						gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprint(w, `{"id":"0191-cl","name":"prod","status":"registered","bootstrapToken":"`+oneTimeToken+`"}`)
+						return
+					}
+					http.NotFound(w, r)
+				}))
+				defer srv.Close()
+				restore := goldenEnv(t, dir, srv.URL)
+				defer restore()
+				if ws.configWS == "" {
+					writeConfig(t, dir, "schemaVersion: 1\ncurrent-context: test\ncontexts:\n  test:\n    server: "+srv.URL+"\n")
+				}
+				planKubectl(t)
+
+				_, stderr, code := captureRun(t, cmd.args)
+				if code != 0 {
+					t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+				}
+				if gotPath != "/v1/clusters" {
+					t.Fatalf("path = %q", gotPath)
+				}
+				if gotQuery != ws.want {
+					t.Fatalf("query = %q, want %q", gotQuery, ws.want)
+				}
+			})
+		}
+	}
+}
+
+func TestClusterRegistrationWorkspaceScopeProblemSuggestsFlag(t *testing.T) {
+	commands := []struct {
+		name string
+		args []string
+	}{
+		{"cluster register", []string{"cluster", "register", "--name", "prod"}},
+		{"agent install", []string{"agent", "install", "--cluster", "prod"}},
+	}
+	for _, tc := range commands {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusBadRequest,
+				body: `{"type":"https://weftplane.io/problems/validation-failed","title":"Workspace scope required","status":400,"detail":"Pass ?workspace=<name> when multiple workspaces exist so maxClusters is scoped."}`})
+			defer goldenEnv(t, dir, srv.URL)()
+
+			_, stderr, code := captureRun(t, tc.args)
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			for _, want := range []string{
+				"error: Workspace scope required [validation-failed]",
+				"Pass ?workspace=<name> when multiple workspaces exist so maxClusters is scoped.",
+				"suggestion: workspace scope is required for cluster registration — pass --workspace <name>",
+			} {
+				if !strings.Contains(stderr, want) {
+					t.Fatalf("stderr missing %q:\n%s", want, stderr)
+				}
+			}
+		})
+	}
+}
+
 func TestClusterRegisterInstallRunsHelm(t *testing.T) {
 	dir := t.TempDir()
 	srv := stubCore(t, route{method: "POST", prefix: "/v1/clusters", status: http.StatusCreated,

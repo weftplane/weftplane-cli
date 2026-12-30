@@ -1,0 +1,76 @@
+{
+  "items": [
+    {
+      "name": "sample-fleet",
+      "namespace": "nsa",
+      "generation": 2,
+      "resourceVersion": "42",
+      "releaseRef": {
+        "name": "demo-b"
+      },
+      "placement": {
+        "clusterSelector": {
+          "matchLabels": {
+            "region": "us-east"
+          }
+        }
+      },
+      "status": {
+        "observedGeneration": 2,
+        "decisionId": "0190cccc-8888-7888-8888-0000000000d1",
+        "conditions": [
+          {
+            "type": "Placed",
+            "status": "True",
+            "observedGeneration": 2,
+            "lastTransitionTime": "2026-11-18T00:00:00Z",
+            "reason": "AllTargetsAcked",
+            "message": "all target clusters acknowledged revision 2"
+          },
+          {
+            "type": "RolloutAborted",
+            "status": "False",
+            "observedGeneration": 2,
+            "lastTransitionTime": "2026-11-18T00:00:00Z",
+            "reason": "RolloutActive",
+            "message": "rollout in progress"
+          }
+        ]
+      },
+      "createdAt": "2026-11-17T23:00:00Z"
+    },
+    {
+      "name": "edge-fleet",
+      "namespace": "edge",
+      "generation": 1,
+      "releaseRef": {
+        "name": "demo-c"
+      },
+      "placement": {},
+      "status": {
+        "observedGeneration": 1,
+        "conditions": [
+          {
+            "type": "Placed",
+            "status": "False",
+            "observedGeneration": 1,
+            "lastTransitionTime": "2026-11-17T23:30:00Z",
+            "reason": "WaitingForAck",
+            "message": "waiting for cluster acknowledgement"
+          },
+          {
+            "type": "RolloutAborted",
+            "status": "True",
+            "observedGeneration": 1,
+            "lastTransitionTime": "2026-11-17T23:40:00Z",
+            "reason": "AbortedByOperator",
+            "message": "aborted"
+          }
+        ]
+      },
+      "createdAt": "2026-11-17T23:00:00Z"
+    }
+  ],
+  "nextCursor": null,
+  "totalEstimate": 2
+}

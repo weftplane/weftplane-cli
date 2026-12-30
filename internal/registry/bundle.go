@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,10 +28,17 @@ const (
 	MTAgentEvals  = "application/vnd.weftplane.agent.evals.v1+json"
 	MTSkillAssets = "application/vnd.weftplane.skill.assets.v1+tar"
 
-	// Descriptor hard limits (§3.4, reject on exceed).
+	// Descriptor and layer hard limits (§3.4/§3.5, reject on exceed).
 	MaxDescriptorBytes = 1 << 20
 	MaxInstructions    = 256 << 10
+	MaxReadme          = 512 << 10
+	MaxLicense         = 256 << 10
+	MaxEvals           = 4 << 20
+	MaxAssets          = 8 << 20
+	MaxJSONSchema      = 256 << 10
+	MaxTotalBytes      = 256 << 20
 	MaxLabels          = 20
+	MaxLabelLength     = 63
 	MaxReferrals       = 100
 	MaxSchemaBytes     = 256 << 10
 	MaxAnnotationValue = 1 << 10
@@ -91,6 +99,9 @@ func LoadBundle(path string) (*Bundle, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if err := validateBundleKeys(doc); err != nil {
+		return nil, err
+	}
 	b := &Bundle{}
 	b.Type, _ = doc["type"].(string)
 	if !ValidType(b.Type) {
@@ -106,93 +117,138 @@ func LoadBundle(path string) (*Bundle, error) {
 	if sv != 1 {
 		return nil, fmt.Errorf("unsupported bundle schemaVersion %v (want 1)", doc["schemaVersion"])
 	}
-	if ch, ok := doc["channels"].([]any); ok {
-		for _, c := range ch {
-			if s, ok := c.(string); ok {
+	if rawCh, ok := doc["channels"]; ok {
+		ch, ok := rawCh.([]any)
+		if !ok {
+			return nil, fmt.Errorf("channels must be a list of strings")
+		}
+		seen := map[string]bool{}
+		for i, c := range ch {
+			s, ok := c.(string)
+			if !ok {
+				return nil, fmt.Errorf("channels[%d] must be a string", i)
+			}
+			if err := validateChannelName(s); err != nil {
+				return nil, err
+			}
+			if !seen[s] {
+				seen[s] = true
 				b.Channels = append(b.Channels, s)
 			}
 		}
 	}
+
 	spec := map[string]any{}
-	if s, ok := doc["spec"].(map[string]any); ok {
+	if rawSpec, ok := doc["spec"]; ok {
+		s, ok := rawSpec.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("spec must be a mapping")
+		}
+		for _, k := range specKeys {
+			if _, mixed := doc[k]; mixed {
+				return nil, fmt.Errorf("bundle mixes spec with top-level descriptor field %q", k)
+			}
+		}
 		spec = s
 	} else {
-		// Top-level fields fold into spec (name/version/description/...).
-		for _, k := range []string{"name", "version", "description", "license", "authors", "labels", "model", "references", "io", "evals", "annotations", "transport", "capabilities", "tools", "container", "procedure", "examples", "requiredTools", "templates", "modelHints", "tests"} {
+		for _, k := range specKeys {
 			if v, ok := doc[k]; ok {
 				spec[k] = v
 			}
 		}
 	}
-	b.Name, _ = spec["name"].(string)
-	b.Version, _ = spec["version"].(string)
-	if !nameRe.MatchString(b.Name) {
-		return nil, fmt.Errorf("name %q does not match %s", b.Name, nameRe.String())
+
+	layerFiles := map[string]any{}
+	if rawLayers, ok := doc["layers"]; ok && rawLayers != nil {
+		m, ok := rawLayers.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("layers must be a mapping")
+		}
+		layerFiles = m
 	}
-	if b.Version == "" {
-		return nil, fmt.Errorf("spec.version is required (SemVer 2.0.0, no leading v)")
+	type layerMetaInfo struct {
+		mediaType string
+		limit     int64
+	}
+	layerMeta := map[string]layerMetaInfo{
+		"readme":  {MTReadme, MaxReadme},
+		"license": {MTLicense, MaxLicense},
+	}
+	switch b.Type {
+	case "agent":
+		layerMeta["instructions"] = layerMetaInfo{MTAgentInstr, MaxInstructions}
+		layerMeta["evals"] = layerMetaInfo{MTAgentEvals, MaxEvals}
+	case "skill":
+		layerMeta["assets"] = layerMetaInfo{MTSkillAssets, MaxAssets}
+	}
+	layerKeys := sortedKeys(layerFiles)
+	for _, k := range layerKeys {
+		if _, ok := layerMeta[k]; !ok {
+			return nil, fmt.Errorf("layers.%s is not an allowed layer for %s artifacts", k, b.Type)
+		}
 	}
 
-	// Layers (§3.5): file references resolved relative to the bundle file.
-	layerFiles, _ := doc["layers"].(map[string]any)
 	base := filepath.Dir(path)
-	if instr := str(layerFiles["instructions"]); instr != "" && b.Type == "agent" {
-		data, err := os.ReadFile(filepath.Join(base, instr))
+	var instrDigest string
+	var totalLayerBytes int64
+	for _, key := range []string{"readme", "license", "instructions", "evals", "assets"} {
+		meta, ok := layerMeta[key]
+		if !ok {
+			continue
+		}
+		f, err := layerPath(layerFiles, key)
 		if err != nil {
 			return nil, err
 		}
-		if len(data) > MaxInstructions {
-			return nil, fmt.Errorf("instructions layer %d bytes exceeds %d limit", len(data), MaxInstructions)
-		}
-		sum := sha256.Sum256(data)
-		spec["instructionsDigest"] = "sha256:" + hex.EncodeToString(sum[:])
-		b.Layers = append(b.Layers, BundleLayer{MediaType: MTAgentInstr, Data: data, Digest: "sha256:" + hex.EncodeToString(sum[:])})
-	}
-	for _, e := range []struct {
-		key, mt string
-	}{
-		{"readme", MTReadme},
-		{"license", MTLicense},
-		{"evals", MTAgentEvals},
-		{"assets", MTSkillAssets},
-	} {
-		f := str(layerFiles[e.key])
 		if f == "" {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(base, f))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read layers.%s %q: %w", key, f, err)
 		}
-		if e.mt == MTSkillAssets {
+		if int64(len(data)) > meta.limit {
+			return nil, fmt.Errorf("%s layer %d bytes exceeds %d limit", key, len(data), meta.limit)
+		}
+		if meta.mediaType == MTSkillAssets {
 			if err := oci.ValidateTarEntries(data); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("layers.assets: %w", err)
 			}
 		}
 		sum := sha256.Sum256(data)
-		b.Layers = append(b.Layers, BundleLayer{MediaType: e.mt, Data: data, Digest: "sha256:" + hex.EncodeToString(sum[:])})
+		dgst := "sha256:" + hex.EncodeToString(sum[:])
+		if meta.mediaType == MTAgentInstr {
+			instrDigest = dgst
+		}
+		b.Layers = append(b.Layers, BundleLayer{MediaType: meta.mediaType, Data: data, Digest: dgst})
+		totalLayerBytes += int64(len(data))
+	}
+	if b.Type == "agent" {
+		if instrDigest == "" {
+			return nil, fmt.Errorf("agent bundle requires an instructions layer (layers.instructions)")
+		}
+		if rawDigest, ok := spec["instructionsDigest"]; ok {
+			s, ok := rawDigest.(string)
+			if !ok {
+				return nil, fmt.Errorf("spec.instructionsDigest must be a string")
+			}
+			if s != instrDigest {
+				return nil, fmt.Errorf("spec.instructionsDigest %q does not match instructions layer digest %q", s, instrDigest)
+			}
+		} else {
+			spec["instructionsDigest"] = instrDigest
+		}
 	}
 	if len(b.Layers) > MaxLayerCount {
 		return nil, fmt.Errorf("layer count %d exceeds %d limit", len(b.Layers), MaxLayerCount)
 	}
-
-	// Pre-checks (§6.2 stage 1): labels, referrals, secret-shaped keys.
-	labels, _ := spec["labels"].([]any)
-	if len(labels) > MaxLabels {
-		return nil, fmt.Errorf("%d labels exceeds %d limit", len(labels), MaxLabels)
-	}
-	b.Referrals = extractReferrals(spec)
-	if len(b.Referrals) > MaxReferrals {
-		return nil, fmt.Errorf("%d referrals exceeds %d limit", len(b.Referrals), MaxReferrals)
-	}
-	for _, r := range b.Referrals {
-		if r.Digest == "sha256:external" {
-			return nil, fmt.Errorf("referral %s/%s: sha256:external is a sentinel and never accepted from publishers", r.Kind, r.Name)
-		}
+	if totalLayerBytes > MaxTotalBytes {
+		return nil, fmt.Errorf("total layer size %d bytes exceeds %d limit", totalLayerBytes, MaxTotalBytes)
 	}
 	b.Warnings = secretShapedKeys(spec)
 
 	// Descriptor JSON (config blob): envelope schemaVersion + type + spec (§3.4).
+	// These exact bytes are both session-create's descriptor and the config blob.
 	descJSON, err := json.Marshal(map[string]any{"schemaVersion": 1, "type": b.Type, "spec": spec})
 	if err != nil {
 		return nil, err
@@ -200,9 +256,61 @@ func LoadBundle(path string) (*Bundle, error) {
 	if len(descJSON) > MaxDescriptorBytes {
 		return nil, fmt.Errorf("descriptor %d bytes exceeds %d limit", len(descJSON), MaxDescriptorBytes)
 	}
+	d, err := parseDescriptor(descJSON, b.Type)
+	if err != nil {
+		return nil, fmt.Errorf("descriptor: %w", err)
+	}
+	b.Name = d.Name
+	b.Version = d.Version
+	b.Referrals = d.referrals()
 	b.Descriptor = descJSON
 	b.ConfigMT = "application/vnd.weftplane." + b.Type + ".v1+json"
 	return b, nil
+}
+
+var specKeys = []string{
+	"name", "version", "description", "license", "authors", "labels", "model",
+	"references", "io", "instructionsDigest", "evals", "annotations", "transport",
+	"capabilities", "tools", "container", "procedure", "examples", "requiredTools",
+	"templates", "modelHints", "tests",
+}
+
+func validateBundleKeys(doc map[string]any) error {
+	allowed := map[string]bool{"schemaVersion": true, "type": true, "spec": true, "layers": true, "channels": true}
+	for _, k := range specKeys {
+		allowed[k] = true
+	}
+	for _, k := range sortedKeys(doc) {
+		if !allowed[k] {
+			return fmt.Errorf("unknown bundle field %q", k)
+		}
+	}
+	return nil
+}
+
+func layerPath(layerFiles map[string]any, key string) (string, error) {
+	v, ok := layerFiles[key]
+	if !ok {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("layers.%s must be a file path string", key)
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", fmt.Errorf("layers.%s must be a non-empty file path", key)
+	}
+	return s, nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // BuildManifest assembles the OCI image manifest (§3.4): config = descriptor,
@@ -324,20 +432,31 @@ func extractReferrals(spec map[string]any) []Referral {
 	return out
 }
 
-// secretShapedKeys flags descriptor fields whose keys match secret-ish
-// patterns — publish fails with a report entry (Registry §7.3).
+// secretShapedKeys flags descriptor fields whose keys match the Registry
+// §7.3 secret-shaped key set (case-insensitive, recursive through arrays).
 func secretShapedKeys(spec map[string]any) []string {
-	pattern := regexp.MustCompile(`(?i)password|token|apiKey|privateKey|credentials`)
+	secretishKeys := []string{"password", "token", "apikey", "privatekey", "credentials"}
 	var found []string
-	var walk func(prefix string, m map[string]any)
-	walk = func(prefix string, m map[string]any) {
-		for k, v := range m {
-			if pattern.MatchString(k) {
-				found = append(found, prefix+k)
-				continue
+	var walk func(prefix string, node any)
+	walk = func(prefix string, node any) {
+		switch n := node.(type) {
+		case map[string]any:
+			for _, k := range sortedKeys(n) {
+				child := k
+				if prefix != "" {
+					child = prefix + "." + k
+				}
+				for _, s := range secretishKeys {
+					if strings.EqualFold(k, s) {
+						found = append(found, child)
+						break
+					}
+				}
+				walk(child, n[k])
 			}
-			if sub, ok := v.(map[string]any); ok {
-				walk(prefix+k+".", sub)
+		case []any:
+			for i, v := range n {
+				walk(fmt.Sprintf("%s[%d]", prefix, i), v)
 			}
 		}
 	}

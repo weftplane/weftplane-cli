@@ -1,0 +1,4 @@
+NAME          NAMESPACE  RELEASE  GENERATION  OBSERVED  PLACED                  ROLLOUT
+sample-fleet  nsa        demo-b   2           2         True (AllTargetsAcked)  active
+edge-fleet    edge       demo-c   1           1         False (WaitingForAck)   aborted
+total: 2 · next cursor: none

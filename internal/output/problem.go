@@ -52,19 +52,19 @@ func RenderProblem(o *Options, p *Problem) error {
 		return emitProblemJSON(o.Out, p)
 	}
 	var b strings.Builder
-	line1 := p.Title
-	if slug := p.Slug(); slug != "" {
+	line1 := Sanitize(p.Title)
+	if slug := Sanitize(p.Slug()); slug != "" {
 		line1 += " [" + slug + "]"
 	}
 	fmt.Fprintf(&b, "error: %s\n", line1)
 	if p.Detail != "" {
-		fmt.Fprintf(&b, "  %s\n", p.Detail)
+		fmt.Fprintf(&b, "  %s\n", Sanitize(p.Detail))
 	}
 	for _, k := range extKeys(p) {
-		fmt.Fprintf(&b, "  %s: %s\n", k, extValue(p.Extensions[k]))
+		fmt.Fprintf(&b, "  %s: %s\n", Sanitize(k), Sanitize(extValue(p.Extensions[k])))
 	}
 	if p.RequestID != "" {
-		fmt.Fprintf(&b, "  requestId: %s\n", p.RequestID)
+		fmt.Fprintf(&b, "  requestId: %s\n", Sanitize(p.RequestID))
 	}
 	_, err := io.WriteString(o.ErrOut, b.String())
 	return err
@@ -74,6 +74,14 @@ func emitProblemJSON(w io.Writer, p *Problem) error {
 	// Verbatim: the raw body as received, plus requestId when the response
 	// carried one but the body did not.
 	if raw := p.raw; raw != nil {
+		if v, ok := raw["requestId"]; p.RequestID != "" && (!ok || v == nil || v == "") {
+			cp := make(map[string]any, len(raw)+1)
+			for k, val := range raw {
+				cp[k] = val
+			}
+			cp["requestId"] = p.RequestID
+			return emitJSON(w, cp)
+		}
 		return emitJSON(w, raw)
 	}
 	return emitJSON(w, p)

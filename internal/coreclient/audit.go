@@ -18,6 +18,39 @@ import (
 // CLI surface.
 const PathWorkspaceAuditTmpl = "/v1/workspaces/%s/audit"
 
+// PathAuditVerify is GET /v1/audit/verify (openapi verifyAudit): the latest
+// full-chain verification result; PA/AU roles only.
+const PathAuditVerify = "/v1/audit/verify"
+
+// AuditVerify is the chain-verification result (openapi AuditVerify).
+type AuditVerify struct {
+	Valid              bool    `json:"valid"`
+	HeadID             *string `json:"headId"`
+	HeadHash           *string `json:"headHash"`
+	VerifiedRows       int     `json:"verifiedRows"`
+	InterruptedPending int     `json:"interruptedPending"`
+	Anchored           bool    `json:"anchored"`
+	LastAnchoredAt     *string `json:"lastAnchoredAt"`
+	Mode               string  `json:"mode,omitempty"`
+	BrokenAt           *string `json:"brokenAt,omitempty"`
+	Error              string  `json:"error,omitempty"`
+	StartedAt          *string `json:"startedAt,omitempty"`
+	FinishedAt         *string `json:"finishedAt,omitempty"`
+}
+
+// VerifyAudit fetches the latest audit hash-chain verification result.
+func (c *Client) VerifyAudit(ctx context.Context) (*AuditVerify, error) {
+	res, err := c.Do(ctx, http.MethodGet, PathAuditVerify, nil, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	var out AuditVerify
+	if err := res.DecodeJSON(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // AuditEntry is one decision record as the read surface exposes it.
 type AuditEntry struct {
 	ID           string `json:"id"`

@@ -18,6 +18,12 @@ func TestCreateCluster(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != PathClusters {
 			t.Fatalf("%s %s, want POST %s", r.Method, r.URL.Path, PathClusters)
 		}
+		if r.URL.RawQuery != "workspace=team+a%26b" {
+			t.Fatalf("query = %q, want workspace=team+a%%26b", r.URL.RawQuery)
+		}
+		if got := r.URL.Query().Get("workspace"); got != "team a&b" {
+			t.Fatalf("workspace query = %q", got)
+		}
 		var body struct {
 			Name   string            `json:"name"`
 			Labels map[string]string `json:"labels"`
@@ -33,7 +39,7 @@ func TestCreateCluster(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := New(srv.URL).CreateCluster(context.Background(), "prod-west", map[string]string{"env": "prod"})
+	got, err := New(srv.URL).CreateCluster(context.Background(), "prod-west", map[string]string{"env": "prod"}, "team a&b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +51,24 @@ func TestCreateCluster(t *testing.T) {
 	}
 }
 
+func TestCreateClusterOmitsWorkspaceQueryWhenEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != PathClusters {
+			t.Fatalf("%s %s, want POST %s", r.Method, r.URL.Path, PathClusters)
+		}
+		if r.URL.RawQuery != "" {
+			t.Fatalf("query = %q, want empty", r.URL.RawQuery)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"0191-cl","name":"prod-west","status":"registered","bootstrapToken":"wfp_abt_secret"}`)
+	}))
+	defer srv.Close()
+
+	if _, err := New(srv.URL).CreateCluster(context.Background(), "prod-west", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreateClusterConflict(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusConflict)
@@ -52,7 +76,7 @@ func TestCreateClusterConflict(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := New(srv.URL).CreateCluster(context.Background(), "dup", nil)
+	_, err := New(srv.URL).CreateCluster(context.Background(), "dup", nil, "")
 	var ce *Error
 	if err == nil || !errorAs(err, &ce) || ce.Problem.Status != http.StatusConflict {
 		t.Fatalf("err = %v", err)

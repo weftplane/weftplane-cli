@@ -1,0 +1,6 @@
+{
+  "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ3ZWZ0cGxhbmUtY29yZSIsImF1ZCI6IndlZnRwbGFuZS1jb25zb2xlIiwic3ViIjoidXNlci0xIiwianRpIjoiMDE5MGNjY2MtODg4OC03ODg4LTg4ODgtMDAwMDAwMDAwMGYyIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDAzMDAsIndmcF93cyI6IndzLWEiLCJ3ZnBfdmlldyI6Ii9sZW5zL3VzYWdlIn0.c2lnbmF0dXJlLXNlZ21lbnQ",
+  "expiresAt": "2026-11-18T00:05:00Z",
+  "workspace": "ws-a",
+  "view": "/lens/usage"
+}

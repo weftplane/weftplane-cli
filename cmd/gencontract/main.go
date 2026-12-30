@@ -20,21 +20,38 @@ import (
 // columnSets documents each verb's human-table columns (design-cli §5.3) —
 // cobra cannot express these, so they are pinned here next to the tree walk.
 var columnSets = map[string]string{
-	"wftctl search":        "NAME, TYPE, CURATION, SIG, VERSION, WORKSPACE",
-	"wftctl inspect":       "FIELD, VALUE",
-	"wftctl whoami":        "PRINCIPAL, TYPE",
-	"wftctl sessions list": "ID, CREATED, LAST SEEN, AGENT",
-	"wftctl config view":   "KEY, VALUE",
-	"wftctl context list":  "NAME, SERVER, WORKSPACE, STORE, CURRENT",
-	"wftctl publish":       "(progress stages on stderr; final state table or problem+json)",
-	"wftctl pull":          "(digest line, then files written)",
-	"wftctl deploy":        "(resolve → create stages; release line or problem+json)",
-	"wftctl scale":         "(scaled line, or release object; problem+json on failure)",
-	"wftctl rollback":      "(rollback → create stages; release line or problem+json)",
-	"wftctl get":           "agents: NAME, NAMESPACE, ARTIFACT, VERSION, ADAPTER, READY, AGE — deployments: RELEASE, NAMESPACE, ARTIFACT, DIGEST, ADAPTER, REVISION",
-	"wftctl describe":      "(CR summary, conditions, events, agentdefinition)",
-	"wftctl logs":          "(log lines `<ts> <line>`; NDJSON verbatim in --output json; problem+json on event:error)",
-	"wftctl version":       "(VersionInfo JSON; table shows one row)",
+	"wftctl search":                      "NAME, TYPE, CURATION, SIG, VERSION, WORKSPACE",
+	"wftctl inspect":                     "FIELD, VALUE",
+	"wftctl whoami":                      "PRINCIPAL, TYPE",
+	"wftctl sessions list":               "ID, CREATED, LAST SEEN, AGENT",
+	"wftctl config view":                 "KEY, VALUE",
+	"wftctl context list":                "NAME, SERVER, WORKSPACE, STORE, CURRENT",
+	"wftctl publish":                     "(progress stages on stderr; final state table or problem+json)",
+	"wftctl pull":                        "(digest line, then files written)",
+	"wftctl deploy":                      "(resolve → create stages; release line or problem+json)",
+	"wftctl scale":                       "(scaled line, or release object; problem+json on failure)",
+	"wftctl rollback":                    "(rollback → create stages; release line or problem+json)",
+	"wftctl get":                         "agents: NAME, NAMESPACE, ARTIFACT, VERSION, ADAPTER, READY, AGE — deployments: RELEASE, NAMESPACE, ARTIFACT, DIGEST, ADAPTER, REVISION",
+	"wftctl describe":                    "(CR summary, conditions, events, agentdefinition)",
+	"wftctl logs":                        "(log lines `<ts> <line>`; NDJSON verbatim in --output json; problem+json on event:error)",
+	"wftctl version":                     "(VersionInfo JSON; table shows one row)",
+	"wftctl audit":                       "verify: RESULT, VERIFIED ROWS, INTERRUPTED, ANCHORED, MODE, HEAD ID, HEAD HASH, LAST ANCHORED",
+	"wftctl audit list":                  "TIME, ACTOR, ACTION, RESOURCE, OUTCOME",
+	"wftctl audit get":                   "(Lens-pending; no per-event read route in the Core contract)",
+	"wftctl iam workspaces create":       "ID, NAME, DISPLAY NAME, STATUS",
+	"wftctl iam projects create":         "ID, NAME, NAMESPACE, STATUS",
+	"wftctl iam bindings grant":          "ID, SCOPE, ROLE, SUBJECT, TARGET, CREATED",
+	"wftctl iam bindings list":           "ID, SCOPE, ROLE, SUBJECT, TARGET, CREATED",
+	"wftctl iam bindings revoke":         "(revoked confirmation line; problem+json on failure)",
+	"wftctl iam service-accounts create": "ID, WORKSPACE ID, NAME, STATUS, DESCRIPTION, CREATED",
+	"wftctl iam api-tokens list":         "SA, ID, NAME, PREFIX, EXPIRES, LAST USED, CREATED",
+	"wftctl iam api-tokens create":       "ID, SA, NAME, PREFIX, EXPIRES, CREATED (token shown once on an interactive terminal)",
+	"wftctl iam api-tokens rotate":       "ID, SA, NAME, PREFIX, EXPIRES, CREATED (token shown once on an interactive terminal)",
+	"wftctl iam api-tokens delete":       "(deleted confirmation line; problem+json on failure)",
+	"wftctl render":                      "KIND, NAME, NAMESPACE, DIGEST (plus `digest-set: <sha256>` footer)",
+	"wftctl fleet status":                "list: NAME, NAMESPACE, RELEASE, GENERATION, OBSERVED, PLACED, ROLLOUT — detail: summary lines plus per-cluster table CLUSTER, REVISION, WAVE, CONDITION, ACK AGE",
+	"wftctl fleet abort":                 "(plan line and confirmation; Fleet summary plus per-cluster table, or Fleet object in machine output)",
+	"wftctl dashboard":                   "link: WORKSPACE, VIEW, EXPIRES, URL, TOKEN — terminal overview table; subcommands have their own tables",
 }
 
 func main() {
@@ -73,7 +90,7 @@ func main() {
 
 	b.WriteString("## Exit codes\n\n")
 	b.WriteString("| Code | Meaning |\n|---|---|\n")
-	b.WriteString("| 0 | Success (including `422 policy-pending` publish, which exits 0 with a warning) |\n")
+	b.WriteString("| 0 | Success (including publish `201` responses with `policyPending: true`, which exit 0 with a warning) |\n")
 	b.WriteString("| 1 | Error: RFC 9457 problem (canonical rendering), verification failed, transport failure |\n")
 	b.WriteString("| 2 | `inspect --verify` result is **unsigned** (exit 2 is never used for anything else) |\n\n")
 

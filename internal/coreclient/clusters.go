@@ -84,14 +84,20 @@ type IdentityMappingList struct {
 	NextCursor string            `json:"nextCursor,omitempty"`
 }
 
-// CreateCluster registers a workload cluster (POST /v1/clusters). The
-// response carries the one-time bootstrap token.
-func (c *Client) CreateCluster(ctx context.Context, name string, labels map[string]string) (*ClusterRegistered, error) {
+// CreateCluster registers a workload cluster (POST /v1/clusters). When
+// workspace is non-empty it is sent as ?workspace=<name> so Core scopes
+// maxClusters quota to that workspace; an empty workspace preserves the
+// single-workspace request. The response carries the one-time bootstrap token.
+func (c *Client) CreateCluster(ctx context.Context, name string, labels map[string]string, workspace string) (*ClusterRegistered, error) {
 	body := map[string]any{"name": name}
 	if len(labels) > 0 {
 		body["labels"] = labels
 	}
-	res, err := c.Do(ctx, http.MethodPost, PathClusters, nil, body, UUIDv7())
+	var query url.Values
+	if workspace != "" {
+		query = url.Values{"workspace": {workspace}}
+	}
+	res, err := c.Do(ctx, http.MethodPost, PathClusters, query, body, UUIDv7())
 	if err != nil {
 		return nil, err
 	}

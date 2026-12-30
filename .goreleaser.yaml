@@ -2,12 +2,9 @@ version: 2
 
 # weftplane-cli release packaging (design-cli §9, D-12, D-14). The alias
 # script ships in every archive so `weftplane` and `wftctl` are
-# interchangeable on PATH.
-#
-# Phase 6 hardening (deliberately absent, mirrors the registry release
-# workflow): cosign-keyless signatures and SPDX 2.3 SBOM attestations for
-# every artifact attach here per the platform supply-chain plan; Homebrew
-# tap and Scoop bucket publishing also land in that phase.
+# interchangeable on PATH. Supply chain: cosign-keyless checksum/image
+# signatures, Syft SPDX SBOMs for archives, multi-arch GHCR image with a
+# buildx SBOM attestation, and Homebrew/Scoop package-manager metadata.
 
 builds:
   - id: wftctl
@@ -36,3 +33,82 @@ archives:
 
 checksum:
   name_template: checksums.txt   # SHA-256, published per release
+
+signs:
+  - id: checksums
+    cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+
+sboms:
+  - id: archives
+    cmd: syft
+    artifacts: archive
+    documents:
+      - "${artifact}.spdx.json"
+
+dockers_v2:
+  - id: wftctl
+    ids: [wftctl]
+    images:
+      - ghcr.io/weftplane/weftplane-cli
+    tags:
+      - "{{ .Tag }}"
+      - latest
+    dockerfile: Dockerfile
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    sbom: "true"
+    labels:
+      org.opencontainers.image.title: wftctl
+      org.opencontainers.image.description: Weftplane command-line interface
+      org.opencontainers.image.source: https://github.com/weftplane/weftplane-cli
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: Apache-2.0
+
+docker_signs:
+  - id: images
+    cmd: cosign
+    artifacts: all
+    args:
+      - sign
+      - "${artifact}@${digest}"
+      - "--yes"
+
+homebrew_casks:
+  - name: wftctl
+    ids: [wftctl]
+    binaries:
+      - wftctl
+      - weftplane
+    repository:
+      owner: weftplane
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Casks
+    homepage: https://github.com/weftplane/weftplane-cli
+    description: Weftplane command-line interface
+    license: Apache-2.0
+    skip_upload: auto
+
+scoops:
+  - name: wftctl
+    ids: [wftctl]
+    repository:
+      owner: weftplane
+      name: scoop-bucket
+      branch: main
+      token: "{{ .Env.SCOOP_BUCKET_GITHUB_TOKEN }}"
+    directory: bucket
+    homepage: https://github.com/weftplane/weftplane-cli
+    description: Weftplane command-line interface
+    license: Apache-2.0
+    skip_upload: auto

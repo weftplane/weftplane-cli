@@ -2,12 +2,14 @@ package cli
 
 // audit is the CLI view over Core's hash-chained decision log
 // (design-core §4.2): self-serve workspace audit via
-// GET /v1/workspaces/{workspace}/audit. `audit get` has no core route (the
-// contract exposes no per-event read) and stays on the Lens-pending path.
+// GET /v1/workspaces/{workspace}/audit and chain verification via
+// GET /v1/audit/verify. `audit get` has no core route (the contract exposes
+// no per-event read) and stays on the Lens-pending path.
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -19,13 +21,122 @@ import (
 	"github.com/weftplane/weftplane-cli/internal/output"
 )
 
+// auditVerificationFailureClass is the Core audit-chain verifier failure
+// class referenced by the CLI on a failed verification (§6.7).
+const auditVerificationFailureClass = "io.weftplane.audit.verification_failed"
+
 func newAuditCmd() *cobra.Command {
+	var verify bool
 	cmd := &cobra.Command{
 		Use:   "audit",
 		Short: "Audit views over Core's hash-chained log",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !verify {
+				return cmd.Help()
+			}
+			return Run(func(rt *Runtime) error {
+				return runAuditVerify(rt, cmd.Context())
+			})
+		},
 	}
-	cmd.AddCommand(newAuditListCmd(), newAuditGetCmd())
+	cmd.Flags().BoolVar(&verify, "verify", false, "verify the audit hash chain (PA/AU; GET /v1/audit/verify)")
+	cmd.AddCommand(newAuditListCmd(), newAuditGetCmd(), newAuditVerifyCmd())
 	return cmd
+}
+
+func newAuditVerifyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "verify",
+		Short: "Verify the audit hash chain (PA/AU; GET /v1/audit/verify)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return Run(func(rt *Runtime) error {
+				return runAuditVerify(rt, cmd.Context())
+			})
+		},
+	}
+}
+
+type auditVerifyResult struct {
+	Valid              bool    `json:"valid"`
+	HeadID             *string `json:"headId"`
+	HeadHash           *string `json:"headHash"`
+	VerifiedRows       int     `json:"verifiedRows"`
+	InterruptedPending int     `json:"interruptedPending"`
+	Anchored           bool    `json:"anchored"`
+	LastAnchoredAt     *string `json:"lastAnchoredAt"`
+	Mode               string  `json:"mode,omitempty"`
+	BrokenAt           *string `json:"brokenAt,omitempty"`
+	Error              string  `json:"error,omitempty"`
+	StartedAt          *string `json:"startedAt,omitempty"`
+	FinishedAt         *string `json:"finishedAt,omitempty"`
+	FailureClass       string  `json:"failureClass,omitempty"`
+}
+
+func runAuditVerify(rt *Runtime, ctx context.Context) error {
+	if err := requireServer(rt); err != nil {
+		return err
+	}
+	if _, err := requireCredentials(rt); err != nil {
+		return err
+	}
+	v, err := rt.Client.VerifyAudit(ctx)
+	if err != nil {
+		return PrintProblem(rt, err)
+	}
+	res := auditVerifyResult{
+		Valid: v.Valid, HeadID: v.HeadID, HeadHash: v.HeadHash,
+		VerifiedRows: v.VerifiedRows, InterruptedPending: v.InterruptedPending,
+		Anchored: v.Anchored, LastAnchoredAt: v.LastAnchoredAt,
+		Mode: v.Mode, BrokenAt: v.BrokenAt, Error: v.Error,
+		StartedAt: v.StartedAt, FinishedAt: v.FinishedAt,
+	}
+	if !res.Valid {
+		res.FailureClass = auditVerificationFailureClass
+	}
+	emitErr := output.EmitResult(rt.Out, func(w io.Writer) error {
+		result := "pass"
+		if !res.Valid {
+			result = "fail"
+		}
+		t := &output.Table{
+			Headers: []string{"RESULT", "VERIFIED ROWS", "INTERRUPTED", "ANCHORED", "MODE", "HEAD ID", "HEAD HASH", "LAST ANCHORED"},
+			Rows: [][]string{{
+				result, fmt.Sprint(res.VerifiedRows), fmt.Sprint(res.InterruptedPending), fmt.Sprint(res.Anchored),
+				res.Mode, deref(res.HeadID), deref(res.HeadHash), deref(res.LastAnchoredAt),
+			}},
+		}
+		if err := t.WriteTo(rt.Out, w); err != nil {
+			return err
+		}
+		if res.BrokenAt != nil {
+			fmt.Fprintf(w, "broken-at: %s\n", output.Sanitize(*res.BrokenAt))
+		}
+		if res.Error != "" {
+			fmt.Fprintf(w, "error: %s\n", output.Sanitize(res.Error))
+		}
+		if res.StartedAt != nil || res.FinishedAt != nil {
+			fmt.Fprintf(w, "run: %s .. %s\n", output.Sanitize(deref(res.StartedAt)), output.Sanitize(deref(res.FinishedAt)))
+		}
+		return nil
+	}, res)
+	if emitErr != nil {
+		return emitErr
+	}
+	if !res.Valid {
+		if !rt.Out.Machine() {
+			fmt.Fprintf(rt.Out.ErrOut, "error: audit chain verification failed (%s)\n", auditVerificationFailureClass)
+		}
+		return exitErr(output.ExitError, nil)
+	}
+	return nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 type auditListOpts struct {

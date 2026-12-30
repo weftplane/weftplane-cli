@@ -29,9 +29,10 @@ const (
 	PathResolve         = "/v1/resolve"
 	PathPullCredentials = "/v1/pull-credentials" // proxied by Core to the Registry (M-2)
 
-	PathPublishSessions     = "/v1/workspaces/"                  // + {ws} + /publish/sessions (C2 #5)
-	PathPublishManifestTmpl = "/v1/publish/sessions/%s/manifest" // C2 #6
-	PathPublishSessionTmpl  = "/v1/publish/sessions/%s"          // C2 #8
+	PathPublishSessions     = "/v1/workspaces/"         // + {ws} + /publish/sessions (C2 #5)
+	PathPublishSessionTmpl  = "/v1/publish/sessions/%s" // Core-mediated Registry GET/DELETE (workspace query required)
+	PathPublishManifestTmpl = "/v1/publish/sessions/%s/manifest"
+	PathPublishesTmpl       = "/v1/workspaces/%s/publishes" // C1 orchestration (§6.3)
 
 	PathWorkspaces                = "/v1/workspaces"                  // + {ws} (IAM §5.2)
 	PathWorkspaceProjectsTmpl     = "/v1/workspaces/%s/projects"      // + /{project}
@@ -528,7 +529,7 @@ func (c *Client) PullCredentials(ctx context.Context, req PullCredentialsRequest
 	return &out, nil
 }
 
-// --- Publish (C2 #5/#6/#8) ---
+// --- Publish (C2 #5 session create; C1 §6.3 orchestration) ---
 
 // PushPlan is the Registry §6.1 step-3 response component: the backend repo,
 // version tag, channels, and quota caps. Platform-managed backends mint no
@@ -576,18 +577,18 @@ type PublishSession struct {
 }
 
 // CreatePublishSession opens a publish session in the workspace (C2 #5):
-// type/name/version must match the descriptor (strict server decode).
+// type/name/version must match the descriptor (strict server decode). The
+// descriptor bytes are inserted once and forwarded verbatim; Core proxies the
+// raw body and Registry hashes these exact bytes as the spec digest.
 func (c *Client) CreatePublishSession(ctx context.Context, ws, typ, name, version string, descriptor []byte, channels []string) (*PublishSessionResp, error) {
-	body := map[string]any{
-		"type":       typ,
-		"name":       name,
-		"version":    version,
-		"descriptor": json.RawMessage(descriptor),
+	if ws == "" {
+		return nil, fmt.Errorf("workspace is required for publish sessions")
 	}
-	if len(channels) > 0 {
-		body["channels"] = channels
+	body, err := encodeCreatePublishSession(typ, name, version, descriptor, channels)
+	if err != nil {
+		return nil, err
 	}
-	res, err := c.Do(ctx, http.MethodPost, PathPublishSessions+ws+"/publish/sessions", nil, body, UUIDv7())
+	res, err := c.Do(ctx, http.MethodPost, PathPublishSessions+url.PathEscape(ws)+"/publish/sessions", nil, body, UUIDv7())
 	if err != nil {
 		return nil, err
 	}
@@ -598,37 +599,141 @@ func (c *Client) CreatePublishSession(ctx context.Context, ws, typ, name, versio
 	return &out, nil
 }
 
-// ReportManifest PUTs the publisher's manifest digest (C2 #6): the Registry
-// fetches the manifest from the backend and reconciles it (§6.1 step 6).
-func (c *Client) ReportManifest(ctx context.Context, sessionID string, manifestDigest string) (*PublishSession, error) {
-	body := map[string]any{"manifestDigest": manifestDigest}
-	res, err := c.Do(ctx, http.MethodPut, fmt.Sprintf(PathPublishManifestTmpl, sessionID), nil, body, UUIDv7())
-	if err != nil {
-		return nil, err
+func encodeCreatePublishSession(typ, name, version string, descriptor []byte, channels []string) ([]byte, error) {
+	if !json.Valid(descriptor) {
+		return nil, fmt.Errorf("descriptor is not valid JSON")
 	}
-	var out struct {
-		Session PublishSession `json:"session"`
+	var buf bytes.Buffer
+	buf.WriteString(`{"type":`)
+	writeJSONField(&buf, typ)
+	buf.WriteString(`,"name":`)
+	writeJSONField(&buf, name)
+	buf.WriteString(`,"version":`)
+	writeJSONField(&buf, version)
+	buf.WriteString(`,"descriptor":`)
+	buf.Write(descriptor)
+	if len(channels) > 0 {
+		buf.WriteString(`,"channels":`)
+		ch, err := json.Marshal(channels)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(ch)
 	}
-	if err := res.DecodeJSON(&out); err != nil {
-		return nil, err
-	}
-	return &out.Session, nil
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
 }
 
-// PublishSessionStatus polls the session (C2 #8 GET) — the CLI waits on this
-// for the policy → committed stages (§6.2 stage 4).
-func (c *Client) PublishSessionStatus(ctx context.Context, sessionID string) (*PublishSession, error) {
-	res, err := c.Do(ctx, http.MethodGet, fmt.Sprintf(PathPublishSessionTmpl, sessionID), nil, nil, "")
+func writeJSONField(buf *bytes.Buffer, v string) {
+	b, _ := json.Marshal(v)
+	buf.Write(b)
+}
+
+// ReportManifest attaches the pushed manifest digest to a Registry publish
+// session through Core's workspace-scoped manifest route.
+func (c *Client) ReportManifest(ctx context.Context, ws, sessionID, manifestDigest string) (*PublishSession, error) {
+	if ws == "" {
+		return nil, fmt.Errorf("workspace is required for publish sessions")
+	}
+	q := url.Values{"workspace": {ws}}
+	path := fmt.Sprintf(PathPublishManifestTmpl, url.PathEscape(sessionID))
+	res, err := c.Do(ctx, http.MethodPut, path, q, map[string]string{"manifestDigest": manifestDigest}, UUIDv7())
 	if err != nil {
 		return nil, err
 	}
-	var out struct {
+	return decodePublishSession(res)
+}
+
+// PublishSessionStatus reads a Registry publish session through Core; the
+// workspace query scopes the forwarded visibility context.
+func (c *Client) PublishSessionStatus(ctx context.Context, ws, sessionID string) (*PublishSession, error) {
+	if ws == "" {
+		return nil, fmt.Errorf("workspace is required for publish sessions")
+	}
+	q := url.Values{"workspace": {ws}}
+	path := fmt.Sprintf(PathPublishSessionTmpl, url.PathEscape(sessionID))
+	res, err := c.Do(ctx, http.MethodGet, path, q, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	return decodePublishSession(res)
+}
+
+// CancelPublishSession cancels a Registry publish session through Core.
+func (c *Client) CancelPublishSession(ctx context.Context, ws, sessionID string) (*PublishSession, error) {
+	if ws == "" {
+		return nil, fmt.Errorf("workspace is required for publish sessions")
+	}
+	if sessionID == "" {
+		return nil, fmt.Errorf("session id is required for publish sessions")
+	}
+	q := url.Values{"workspace": {ws}}
+	path := fmt.Sprintf(PathPublishSessionTmpl, url.PathEscape(sessionID))
+	res, err := c.Do(ctx, http.MethodDelete, path, q, nil, UUIDv7())
+	if err != nil {
+		return nil, err
+	}
+	return decodePublishSession(res)
+}
+
+func decodePublishSession(res *Result) (*PublishSession, error) {
+	var env struct {
 		Session PublishSession `json:"session"`
 	}
+	if err := res.DecodeJSON(&env); err != nil {
+		return nil, err
+	}
+	if env.Session.ID != "" {
+		return &env.Session, nil
+	}
+	var direct PublishSession
+	if err := json.Unmarshal(res.Body, &direct); err != nil {
+		return nil, err
+	}
+	if direct.ID == "" {
+		return nil, fmt.Errorf("publish session response carries no session")
+	}
+	return &direct, nil
+}
+
+// PublishResponse is Core's 201 publish-orchestration result (§6.3): the
+// committed version plus the policy decision and optional verification and
+// validation payloads. Core returns 201 synchronously, including when
+// policyPending is true.
+type PublishResponse struct {
+	SessionID     string          `json:"sessionId"`
+	ArtifactID    string          `json:"artifactId"`
+	VersionID     string          `json:"versionId"`
+	Version       string          `json:"version"`
+	Digest        string          `json:"digest"`
+	ReleaseDigest string          `json:"releaseDigest"`
+	PolicyState   string          `json:"policyState"`
+	PolicyPending bool            `json:"policyPending"`
+	DecisionID    string          `json:"decisionId,omitempty"`
+	Verification  json.RawMessage `json:"verification,omitempty"`
+	Validation    json.RawMessage `json:"validation,omitempty"`
+}
+
+// PublishArtifact invokes Core's synchronous publish orchestration with the
+// validated Registry publish session ID, optionally suffixed with
+// #<manifestDigest>, as stagingRef.
+func (c *Client) PublishArtifact(ctx context.Context, ws, typ, stagingRef, expectedVersion string) (*PublishResponse, error) {
+	if ws == "" {
+		return nil, fmt.Errorf("workspace is required for publishes")
+	}
+	body := map[string]any{"type": typ, "stagingRef": stagingRef}
+	if expectedVersion != "" {
+		body["expectedVersion"] = expectedVersion
+	}
+	res, err := c.Do(ctx, http.MethodPost, fmt.Sprintf(PathPublishesTmpl, url.PathEscape(ws)), nil, body, UUIDv7())
+	if err != nil {
+		return nil, err
+	}
+	var out PublishResponse
 	if err := res.DecodeJSON(&out); err != nil {
 		return nil, err
 	}
-	return &out.Session, nil
+	return &out, nil
 }
 
 // --- IAM (§5.2 workspaces/projects/role_bindings; the bootstrap checklist
@@ -636,21 +741,27 @@ func (c *Client) PublishSessionStatus(ctx context.Context, sessionID string) (*P
 
 // Workspace is the §5.2 workspace view (subset).
 type Workspace struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	DisplayName string `json:"displayName,omitempty"`
-	Status      string `json:"status,omitempty"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	DisplayName string         `json:"displayName,omitempty"`
+	Status      string         `json:"status,omitempty"`
+	Quota       map[string]int `json:"quota,omitempty"`
+	Settings    map[string]any `json:"settings,omitempty"`
+	CreatedAt   string         `json:"createdAt,omitempty"`
+	UpdatedAt   string         `json:"updatedAt,omitempty"`
 }
 
 // Project is the §5.2 project view (subset).
 type Project struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Namespace string `json:"namespace,omitempty"`
-	Status    string `json:"status,omitempty"`
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	Name        string `json:"name"`
+	Namespace   string `json:"namespace,omitempty"`
+	Status      string `json:"status,omitempty"`
+	CreatedAt   string `json:"createdAt,omitempty"`
 }
 
-// RoleRef names a built-in role (custom roles ride by id; unused here).
+// RoleRef names a built-in role or a custom role id.
 type RoleRef struct {
 	Name         string `json:"name,omitempty"`
 	CustomRoleID string `json:"customRoleId,omitempty"`
@@ -664,10 +775,15 @@ type Subject struct {
 
 // RoleBinding is the §5.2 binding view (subset).
 type RoleBinding struct {
-	ID      string  `json:"id"`
-	Scope   string  `json:"scope"`
-	Role    RoleRef `json:"role"`
-	Subject Subject `json:"subject"`
+	ID          string  `json:"id"`
+	Scope       string  `json:"scope"`
+	WorkspaceID string  `json:"workspaceId,omitempty"`
+	Workspace   string  `json:"workspace,omitempty"`
+	Project     string  `json:"project,omitempty"`
+	Resource    string  `json:"resource,omitempty"`
+	Role        RoleRef `json:"role"`
+	Subject     Subject `json:"subject"`
+	CreatedAt   string  `json:"createdAt,omitempty"`
 }
 
 // CreateWorkspace creates a workspace (platform admin only). A name conflict

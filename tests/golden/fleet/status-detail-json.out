@@ -1,0 +1,107 @@
+{
+  "name": "sample-fleet",
+  "namespace": "nsa",
+  "generation": 2,
+  "resourceVersion": "42",
+  "releaseRef": {
+    "name": "demo-b"
+  },
+  "placement": {
+    "clusterSelector": {
+      "matchLabels": {
+        "region": "us-east"
+      }
+    },
+    "overrides": [
+      {
+        "clusterName": "cluster-a",
+        "values": {
+          "replicas": {
+            "value": "2"
+          }
+        }
+      }
+    ],
+    "strategy": {
+      "steps": [
+        {
+          "pauseDuration": "30s",
+          "targetPercent": 50
+        }
+      ],
+      "type": "RollingUpdate"
+    }
+  },
+  "status": {
+    "observedGeneration": 2,
+    "decisionId": "0190cccc-8888-7888-8888-0000000000d1",
+    "conditions": [
+      {
+        "type": "Placed",
+        "status": "True",
+        "observedGeneration": 2,
+        "lastTransitionTime": "2026-11-18T00:00:00Z",
+        "reason": "AllTargetsAcked",
+        "message": "all target clusters acknowledged revision 2"
+      },
+      {
+        "type": "RolloutAborted",
+        "status": "False",
+        "observedGeneration": 2,
+        "lastTransitionTime": "2026-11-18T00:00:00Z",
+        "reason": "RolloutActive",
+        "message": "rollout in progress"
+      }
+    ],
+    "perCluster": [
+      {
+        "cluster": "cluster-a",
+        "revision": 1,
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "observedGeneration": 1,
+            "lastTransitionTime": "2026-11-17T23:50:00Z",
+            "reason": "AllChecksPassed",
+            "message": "agent ready"
+          },
+          {
+            "type": "Verified",
+            "status": "True",
+            "observedGeneration": 1,
+            "lastTransitionTime": "2026-11-17T23:50:00Z",
+            "reason": "SignatureValid",
+            "message": "verified"
+          }
+        ]
+      },
+      {
+        "cluster": "cluster-b",
+        "revision": 2,
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "observedGeneration": 2,
+            "lastTransitionTime": "2026-11-18T00:00:00Z",
+            "reason": "RolloutPending",
+            "message": "waiting for gate"
+          },
+          {
+            "type": "SyncFailed",
+            "status": "False",
+            "observedGeneration": 2,
+            "lastTransitionTime": "2026-11-17T23:55:00Z",
+            "reason": "Synced",
+            "message": "sync ok"
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": {
+    "team": "platform"
+  },
+  "createdAt": "2026-11-17T23:00:00Z"
+}

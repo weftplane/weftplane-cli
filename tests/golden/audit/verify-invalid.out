@@ -1,0 +1,5 @@
+RESULT  VERIFIED ROWS  INTERRUPTED  ANCHORED  MODE  HEAD ID  HEAD HASH  LAST ANCHORED
+fail    0              3            false     tail
+broken-at: 0190cccc-7777-7777-7777-000000000011
+error: chain hash mismatch
+run: 2026-11-22T10:00:01Z .. 2026-11-22T10:00:02Z

@@ -60,6 +60,38 @@ func TestGoldenAuditListActorFilter(t *testing.T) {
 	runGolden(t, "audit/list-actor", []string{"audit", "list", "--actor", "vs"}, dir)
 }
 
+func auditVerifyRoute(body string) route {
+	return route{method: "GET", prefix: "/v1/audit/verify", status: 200, body: body}
+}
+
+const auditVerifyPassBody = `{"valid":true,"headId":"0190cccc-7777-7777-7777-000000000010","headHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","verifiedRows":42,"lastAnchoredAt":"2026-11-22T10:00:00Z","mode":"tail","interruptedPending":0,"anchored":true,"startedAt":"2026-11-22T10:00:01Z","finishedAt":"2026-11-22T10:00:02Z"}`
+
+const auditVerifyInvalidBody = `{"valid":false,"headId":null,"headHash":null,"verifiedRows":0,"lastAnchoredAt":null,"mode":"tail","brokenAt":"0190cccc-7777-7777-7777-000000000011","error":"chain hash mismatch","interruptedPending":3,"anchored":false,"startedAt":"2026-11-22T10:00:01Z","finishedAt":"2026-11-22T10:00:02Z"}`
+
+func TestGoldenAuditVerifyPass(t *testing.T) {
+	dir := t.TempDir()
+	core := stubCore(t, auditVerifyRoute(auditVerifyPassBody))
+	restore := goldenEnv(t, dir, core.URL)
+	defer restore()
+	runGolden(t, "audit/verify-pass", []string{"audit", "verify"}, dir)
+}
+
+func TestGoldenAuditVerifyFlagJSONInvalid(t *testing.T) {
+	dir := t.TempDir()
+	core := stubCore(t, auditVerifyRoute(auditVerifyInvalidBody))
+	restore := goldenEnv(t, dir, core.URL)
+	defer restore()
+	runGolden(t, "audit/verify-invalid-json", []string{"-o", "json", "audit", "--verify"}, dir)
+}
+
+func TestGoldenAuditVerifyInvalidTable(t *testing.T) {
+	dir := t.TempDir()
+	core := stubCore(t, auditVerifyRoute(auditVerifyInvalidBody))
+	restore := goldenEnv(t, dir, core.URL)
+	defer restore()
+	runGolden(t, "audit/verify-invalid", []string{"audit", "verify"}, dir)
+}
+
 // audit get has no core route (no per-event read in the contract) — it
 // stays on the Lens-pending failure.
 func TestGoldenAuditGetPending(t *testing.T) {

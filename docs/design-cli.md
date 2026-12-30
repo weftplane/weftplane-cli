@@ -1,20 +1,20 @@
 # Weftplane CLI — Design
 
-Status: current — **v1.0.1**. This document owns contract **C10**, the `wftctl` command contract (§5): command tree, auth, output/exit codes, config, key flows, security, testing, release engineering. Sibling component designs (platform, core, registry, operator, gate, fleet, lens) live in their own repositories.
+Status: current — **v1.0.8**, including the additions noted below (IAM, local `render`/`dev apply`, `audit --verify`, publish Core/Registry contract alignment, fleet `status`/`abort`, `dashboard --link`, and Phase 6 release hardening). This document owns contract **C10**, the `wftctl` command contract (§5): command tree, auth, output/exit codes, config, key flows, security, testing, release engineering. Sibling component designs (platform, core, registry, operator, gate, fleet, lens) live in their own repositories.
 
 ---
 
 ## 1. Purpose
 
-The CLI (`wftctl`, repo `weftplane-cli`) is the platform's primary *human-and-CI* interface: every platform workflow in the platform design (§10) is performable from a terminal with `wftctl` alone. It is a single static Go binary (Go 1.25+) distributed via GoReleaser release archives (per-OS/arch `tar.gz`/zip plus a SHA-256 `checksums.txt`) with a `weftplane` alias script in every archive; Homebrew/Scoop packaging is planned, not shipped at v1.0.1.
+The CLI (`wftctl`, repo `weftplane-cli`) is the platform's primary *human-and-CI* interface: every platform workflow in the platform design (§10) is performable from a terminal with `wftctl` alone. It is a single static Go binary (Go 1.27.4, per `go.mod`) distributed via GoReleaser release archives (per-OS/arch `tar.gz`/zip plus a SHA-256 `checksums.txt`) with a `weftplane` alias script in every archive. The release workflow also publishes cosign-keyless signatures (checksum bundle and image), Syft SPDX 2.3 SBOMs per archive, a multi-arch GHCR image (`ghcr.io/weftplane/weftplane-cli:<tag>` and `:latest`) with a buildx SBOM attestation, and Homebrew/Scoop package metadata (tap `weftplane/homebrew-tap`, bucket `weftplane/scoop-bucket`).
 
-This document owns contract **C10** — the command contract: verb names, flags, output shapes, exit codes, and the client-side behaviors other components rely on (device-flow login per Core §6.1, verification exit codes per Registry §6.2, publish progress per Registry §6.1/Core §6.3). It specifies the device-flow hardening behaviors end to end (anti-phishing notice, ≤ 15-min device-code enforcement, plaintext-store opt-in warning — §6.1), the fleet abort/rollback verbs (§6.6), and deep-link handling (§6.7).
+This document owns contract **C10** — the command contract: verb names, flags, output shapes, exit codes, and the client-side behaviors other components rely on (device-flow login per Core §6.1, verification exit codes per Registry §6.2, publish progress per Registry §6.1/Core §6.3). It specifies the device-flow hardening behaviors end to end (anti-phishing notice, ≤ 15-min device-code enforcement, plaintext-store opt-in warning — §6.1), the fleet abort/rollback verbs (§6.6), and deep-link handling (§6.7). The fleet verbs and dashboard link mode are implemented against Core's public contracts.
 
 Positioning rules from the platform design:
 
-- **REST-only consumer:** `wftctl` talks to Core's REST API (C1) and to OCI backends directly only for blob push/pull by digest. It never receives kubeconfigs, never evaluates policy, and never assembles authorization: Core access JWTs carry `sub`/`typ`/`sid` only (Core §7.1), and workspace context travels via Core. The CLI *renders* authorization outcomes (problem+json, `ruleIds`); it never *decides* them.
+- **REST-only consumer:** `wftctl` talks to Core's REST API (C1) and to OCI backends directly only for blob push/pull by digest. Except for the kubeconfig-touching exceptions below, it never receives kubeconfigs, never evaluates policy, and never assembles authorization: Core access JWTs carry `sub`/`typ`/`sid` only (Core §7.1), and workspace context travels via Core. The CLI *renders* authorization outcomes (problem+json, `ruleIds`); it never *decides* them.
 - **Standalone operability:** a defined verb subset works with no Core at all (§6.8).
-- **Two exceptions to the REST-only rule, exactly two:** `wftctl cluster register` (bootstrap-token delivery) and `wftctl dev` local mode (local development). Both are separate code paths, loudly warned, and never on the deploy critical path.
+- **Kubeconfig-touching exceptions (two classes):** cluster/agent bootstrap delivery (`login --from-cluster`, `cluster register|rotate-token`, `agent install`) and `dev apply` local development. Each is an isolated, documented code path (with the `dev apply` bypass warning); none is on the deploy critical path.
 
 ## 2. Goals and Non-Goals
 
@@ -22,7 +22,7 @@ Positioning rules from the platform design:
 
 | # | Goal |
 |---|---|
-| G-1 | Every platform workflow performable from `wftctl` alone: the verb set specified in §5.2, delivered release by release (v1.0.0 ships the session, catalog, deploy-lifecycle, governance, config, and meta groups; fleet/cluster and iam groups are planned) |
+| G-1 | Every platform workflow performable from `wftctl` alone: the verb set specified in §5.2, delivered release by release (v1.0.0 shipped session, catalog, deploy-lifecycle, governance, config, and meta; v1.0.3 added cluster/agent lifecycle; the current `main` adds IAM, local `render`/`dev apply`, `audit --verify`, and publish Core/Registry alignment; fleet `status`/`abort` and `dashboard --link` against Core) |
 | G-2 | Device-flow login hardened; credentials in the OS keyring by default; token material never logged or passed via argv |
 | G-3 | Deterministic output contracts: stable human tables, `--json`/`--yaml`, canonical RFC 9457 problem+json rendering, fixed exit codes (0/1/2) — CI-scriptable and golden-testable |
 | G-4 | `inspect --verify` performs *client-side* cosign verification with bundled roots (air-gapped capable) and SBOM diff vs the previous version; the local check is authoritative for the operator at that moment |
@@ -35,18 +35,18 @@ Positioning rules from the platform design:
 | # | Non-goal | Reason |
 |---|---|---|
 | NG-1 | Policy evaluation or RBAC decisions client-side | Core resolves authz server-side; the CLI renders decisions |
-| NG-2 | Kubernetes access outside the two REST-only exceptions | Core is the sole K8s touchpoint |
-| NG-3 | Interactive TUI (dashboards, forms) | The Console web UI is the graphical interface; the CLI is a scriptable tool. `dashboard` renders *tables* and *links*, never an embedded UI |
+| NG-2 | Kubernetes access outside the kubeconfig-touching bootstrap/dev exceptions | Core is the sole K8s touchpoint for ordinary verbs |
+| NG-3 | Interactive TUI (dashboards, forms) | The Console web UI is the graphical interface; the CLI is a scriptable tool. `dashboard` renders *tables* and mints Console deep links with `--link`, never an embedded UI |
 | NG-4 | Self-updating binary | No self-modification (§5.7): `update check` prints instructions; package managers own upgrades |
 | NG-5 | A general OCI utility | `pull`/`push` are scoped to Weftplane artifact workflows; use `oras`/`cosign` for anything else |
-| NG-6 | Serving as a Go library API | C10 is the CLI contract; the `render` engine is CLI-local for now (sharing it with the Operator is future work) |
+| NG-6 | Serving as a Go library API | C10 is the CLI contract; the `render` engine is CLI-local in `internal/render` (sharing a library with the Operator is future work) |
 | NG-7 | Direct C2/C5/C6/C9 access | Registry §3.7 final access model: CLI reaches C2 *via Core's edge*; spokes are never dialed directly (Core forwards context) |
 
 ## 3. Architecture
 
 ### 3.1 Process model and transport map
 
-`wftctl` is a single static binary: no daemon, no background processes, no local server. Each invocation is stateless except for the local state in §4. One process per command; long-running modes are explicit (`logs --follow`, `publish` progress, `dev apply` watch).
+`wftctl` is a single static binary: no daemon, no background processes, no local server. Each invocation is stateless except for the local state in §4. One process per command; long-running modes are explicit (`logs --follow`, `publish` progress).
 
 ```
                          ┌──────────────────────────── wftctl (static Go binary) ─────────────────────┐
@@ -65,7 +65,7 @@ Positioning rules from the platform design:
                          │   ├─ VerifyEngine ────────────┤  cosign libgo: bundled Fulcio/Rekor roots,  │
                          │   │   · key path (offline), bundle path (self-contained inclusion proof)   │
                          │   └─ RenderEngine ────────────┤  AgentRelease → children (digest-set),      │
-                         │                               │  shared with `dev apply` (planned)         │
+                         │                               │  used by `render` and `dev apply`          │
                          │  store layer: keyring (default) / opt-in plaintext file (§4.2)             │
                          └────────────────────────────────────────────────────────────────────────────┘
                               │                    │                          │
@@ -89,7 +89,7 @@ Layering rules:
 | `internal/registry` | Push-plan execution, digest resolution helpers (via Core-proxied C2 shapes), pull-credential handling | No direct C2 dialing (NG-7) |
 | `internal/oci` | OCI 1.1 blob/manifest push+pull by digest; `~/.docker/config.json` + env credential chain for standalone | Reuses oras/crane libraries |
 | `internal/verify` | cosign verification (bundle/keyless/key), SBOM fetch+diff, exit-code mapping (§5.4) | Bundled roots from §4.3; `--key` for offline |
-| `internal/render` | AgentRelease → child manifests, digest-set; shared by `render` and `dev apply` | Planned; engine reuse (shared library vs vendored) to be settled with the Operator |
+| `internal/render` | AgentRelease → child manifests, digest-set; used by `render` and `dev apply` | Implemented port of the Operator C4 renderer (kagent + custom-agent adapters); engine reuse (shared library vs vendored) to be settled with the Operator |
 | `internal/store` | Contexts, keyring, plaintext fallback, lockfile, redaction | §4 |
 | `internal/output` | Table/json/yaml writers, problem+json renderer, NO_COLOR, terminal-width handling | §5.3 |
 
@@ -180,13 +180,14 @@ Non-negotiable conventions: errors are RFC 9457 `application/problem+json` rende
 
 ### 5.2 Command tree (full verb list, by availability)
 
-Verb groups are annotated with availability: **v1.0.0** groups ship in the current release; **planned** groups are specified here but are not yet part of the binary. "via" names the contract the verb consumes; CLI verbs **only** appear when the producing doc defines the path — nothing here invents endpoints.
+Verb groups are annotated with availability: **v1.0.0** groups shipped in the baseline release; **v1.0.3** added clusters/agent; **current `main`** marks additions since v1.0.7; **planned** groups are specified here but are not yet part of the binary. "via" names the contract the verb consumes; CLI verbs **only** appear when the producing doc defines the path — nothing here invents endpoints.
 
 ```
 wftctl
 ├─ session — v1.0.0 (auth; server side: Core C1, §6.1)
 │  ├─ login                  # device flow (default) | --browser (auth-code+PKCE loopback) (§6.1)
 │  │                         #   --bootstrap-token (first-run admin) --issuer --print-code
+│  │                         #   --from-cluster (read weftplane-core-bootstrap Secret via kubectl; known exception)
 │  ├─ logout [--all]         # DELETE /v1/auth/sessions/{id} + keyring wipe
 │  ├─ whoami                 # GET /v1/whoami — principal, bindings, quotas, feature flags
 │  └─ sessions list | sessions revoke {<id>|--all}
@@ -196,7 +197,8 @@ wftctl
 │  │                         #   --sig verified --limit N --cursor — table + facet footer
 │  ├─ inspect <type>/<name>[@selector] [--verify] [--show-sbom] [--sbom-diff]
 │  │                         #   detail: descriptor, README, versions, referrals, verification, curation
-│  │                         #   --verify: local cosign (§6.3); --key PATH offline; exit codes §5.4
+│  │                         #   --verify: local cosign (§6.3); --key PATH offline;
+│  │                         #   --offline/--roots/--identity require --key; exit codes §5.4
 │  ├─ pull <type>/<name>[@selector] [--output-dir DIR]
 │  │                         #   resolves to digest (prints it), pulls blobs direct from backend
 │  └─ publish {agent|mcp|skill|prompt} --file BUNDLE.yaml
@@ -210,33 +212,41 @@ wftctl
 │  ├─ logs <release> [-n NS] --follow [--since DUR] [--tail N]     #   SSE (Core §5.7) (§6.5)
 │  ├─ scale <release> --replicas N [-n NS]                         #   PATCH replicas (Operator §6.2)
 │  ├─ rollback <release> [--to-version V | --to-digest D | --revision R] [-n NS] [--dry-run]
-│  ├─ render --file release.yaml [--values-file F] [-o DIR | --stdout]   # local render + digest-set (planned)
-│  └─ dev apply --file … [--kubeconfig K] [--kube-context C]       #   REST-only exception (§6.4, planned)
-├─ iam — planned (workspace/credential administration; via Core C1)
+│  ├─ render --file release.yaml [--values-file F] [--output-dir DIR | --stdout]  # local render + digest-set
+│  │                         #   --puller-image --runtime-image --harness-name --gateway-endpoint
+│  └─ dev apply --file … [--kubeconfig K] [--kube-context C]       #   hidden REST-only exception (§6.4)
+├─ iam — current `main` (workspace/credential administration; via Core C1)
 │  ├─ workspaces create <name> [--display-name S]   # platform-admin scope
-│  ├─ projects create <name> [--workspace WS]
-│  ├─ bindings grant|revoke|list --role R --subject {user|group|sa}:<id> --scope …
-│  ├─ service-accounts create <name> [--workspace WS]
-│  └─ api-tokens list | create --sa ID --expires-in DUR | rotate --sa ID | delete <token-id>
-│                            # rotate = CLI-side create+revoke pairing
+│  ├─ projects create <name>                        # active workspace (global --workspace)
+│  ├─ bindings grant|list|revoke [<binding-id>] --role R | --custom-role-id ID --subject {user|group|sa}:<id> --scope …
+│  ├─ service-accounts create <name> [--description S]
+│  └─ api-tokens list | create --sa ID [--name N] [--expires-in DUR] | rotate --sa ID [--token-id ID] | delete <token-id> [--sa ID]
+│                            # rotate = CLI-side create+revoke pairing (revokes all existing tokens unless --token-id)
 │                            # create|rotate: the new wfp_ token is displayed exactly once in the
 │                            #   interactive terminal — never in --output json, logs, or files;
 │                            #   thereafter prefix-only (§7)
 ├─ governance — v1.0.0
 │  ├─ audit list [--actor X] [--kind K] [--limit N] [--since T] [--until T] [--cursor C]
 │  │                         #   + audit get <event-id>; reads Core C1 /v1/audit — never Lens (Lens §7.6)
+│  │                         #   audit verify / audit --verify: GET /v1/audit/verify (PA/AU; §6.7)
 │  ├─ approvals list [--status pending|approved|denied|expired|void] [--kind K] [--name N] [--namespace NS] [--page-size N]
 │  ├─ approvals decide <approval-id> --approve|--deny [--reason NOTE] [--yes]
 │  └─ dashboard [--group-by project|release|day|model] [--limit N] [--since T] [--until T] [--cursor C]
-│                            #   + cost|usage|traces|trace <id> subcommands; terminal mode = proxied Lens tables (§6.7)
-├─ fleet — planned (via Core; Fleet C7; §6.6)
-│  ├─ fleet status <name>    #   per-cluster revisions, waves, conditions
+│                            #   + cost|usage|traces|trace <id>|reconciliation subcommands; terminal mode = proxied Lens tables (§6.7)
+│                            #   --link --view VIEW mints a short-lived Console deep link via Core (§6.7)
+├─ fleet — current `main` (via Core C1 /v1/workspaces/{workspace}/fleets; §6.6)
+│  ├─ fleet status [name]    #   list summary, or detail with per-cluster revisions, conditions, ack age
 │  └─ fleet abort <name> [--rollback] [--yes]
-├─ clusters — planned (via Core C1 /v1/clusters; §6.6)
-│  ├─ cluster register --name NAME --kubeconfig K [--labels k=v] [--secret-name S]
-│  │                         #   REST-only exception: writes the one-time bootstrap token as a Secret (§6.6)
-│  ├─ cluster list | cluster delete <name>
-│  └─ cluster rotate-token <name>       #   POST /v1/clusters/{name}:rotate-token
+├─ clusters — v1.0.3 (via Core C1 /v1/clusters; §6.6)
+│  ├─ cluster register --name NAME --kubeconfig K [--labels k=v] [--secret-name S] [--install]
+│  │                         #   kubectl exception: stages bootstrap Secret + platform CA ConfigMap, prints helm plan;
+│  │                         #   --print writes nothing; --install runs helm;
+│  │                         #   sends ?workspace=<resolved workspace> when set (quota-scoped registration)
+│  ├─ cluster list | cluster delete NAME --yes
+│  ├─ cluster rotate-token NAME --namespace NS [--secret-name S] [--kubeconfig K]  # POST /v1/clusters/{name}:rotate-token; stages replacement Secret
+│  ├─ cluster map-identity | identities | unmap-identity   # per-cluster k8s principal ↔ platform user mappings
+│  └─ agent install --cluster NAME [--wait] | agent status --cluster NAME
+│                            #   agent install registers with the same ?workspace= query behavior
 ├─ config — v1.0.0
 │  ├─ context list | context use <name> | context set <name> key=value… | context current
 │  └─ config view | config path | config set key=value…
@@ -249,7 +259,7 @@ wftctl
 Rules binding the tree:
 
 1. **Verb naming is stable C10 surface.** Adding verbs/flags is additive; renaming or changing output shapes of existing verbs requires a C10 minor-version bump and release notes. Exit codes and problem rendering are never verb-specific except where this doc specifies (§5.4).
-2. **`deploy` resolves before writing.** The CLI resolves any version/channel selector → digest via Core (C2 #11 `resolve` shape through the edge) and sends the digest-pinned body (Core §5.3 `DeployRequest.artifact.digest`, pattern `^sha256:[a-f0-9]{64}$`); the resolved digest is echoed in the confirmation prompt. `--cluster` is passed through for Core's routing semantics — the CLI never interprets it (Core §5.3).
+2. **`deploy` resolves before writing.** The CLI resolves any version/channel selector → digest via Core (C2 #11 `resolve` shape through the edge) and sends the digest-pinned body (Core §5.3 `DeployRequest.artifact.digest`, pattern `^sha256:[a-f0-9]{64}$`); the resolved digest is echoed in the confirmation prompt. `--cluster` applies to agent releases and is passed through unchanged as `target.cluster`; Core currently rejects a non-empty `target.cluster` for agent releases with `422 validation-failed` and writes no AgentRelease because Fleet placement routing is not yet implemented, and the CLI surfaces that problem canonically (Core §5.3). For MCP releases `deploy mcp --cluster` is refused locally by the CLI (unchanged behavior).
 3. **`--wait`** polls `describe` (conditions, C4 §4.11) at 2 s backoff to 10 s until `Ready=True` or timeout; renders condition transitions as progress lines; on timeout exit 1 with the last observed conditions. `deploy` without `--wait` prints the release name + digest and exits 0 once Core returns 201.
 4. **Destructive verbs require confirmation** (`--yes` skips; skipped in `--output json` non-TTY mode *only* when `--yes` is passed — scripts must be explicit): `deploy` (over an existing release), `rollback`, `cluster delete`, `fleet abort`, `api-tokens delete`. Confirmation prompts show the resolved digest and target namespace/cluster.
 
@@ -274,6 +284,7 @@ facets: curation community=4 reviewed=2 verified=1 · label kubernetes=7 · type
 
 `READY` renders the `Ready` condition truth (C4 §4.11) with `Unknown` for absent conditions — never a blank. `WORKSPACE` shows `(shared)` for platform-shared artifacts and is omitted in `--output json` unless set.
 - **`--output json|yaml`:** the verb's *result object* (not a wrapped envelope), UTF-8, sorted keys, `requestId` included when the response carried one. Streaming verbs (`logs --follow`) emit newline-delimited JSON events in the SSE payload shape (Core §5.7: `{"offset":…,"ts":…,"line":…}`) plus `status`/`error` events verbatim. Machine output must be stable for golden tests: no timestamps the server did not send, no ANSI, no width truncation.
+- **Human-output sanitization (central):** server-derived strings rendered in human output pass through `output.Sanitize` before display, stripping ANSI CSI/OSC/DCS/SOS/PM/APC sequences and C0/C1 control characters (including UTF-8-encoded C1 controls); tables, problem renderers, facet footers, audit verify diagnostics, inspect verification metadata/referrer lines, pull resolution/pull output, fleet detail/annotations, and publish stages/summaries/hints all use it. Machine JSON/YAML output is emitted verbatim.
 - **problem+json rendering (canonical):** RFC 9457 bodies render as
 
 ```
@@ -294,7 +305,7 @@ Generalized from Registry §6.2 (which fixes `inspect --verify`: 0 verified / 1 
 | Code | Meaning | Examples |
 |---|---|---|
 | **0** | Success — the command completed and the outcome is positive | any verb; `inspect --verify` with a valid signature |
-| **1** | Failure — an error occurred | auth failure, 4xx/5xx problem (incl. `422 policy-denied`, `422 policy-pending`, `409 version-conflict`, `503` degraded-refusals), network/TLS error, invalid input, **signature invalid / tampered artifact** (Registry §6.2 "verification failed") |
+| **1** | Failure — an error occurred | auth failure, 4xx/5xx problem (incl. `422 policy-denied`, `deploy` `422 policy-pending`, `409 version-conflict`, `503` degraded-refusals), network/TLS error, invalid input, **signature invalid / tampered artifact** (Registry §6.2 "verification failed") |
 | **2** | Completed, negative trust outcome that is not an error — reserved for verification | `inspect --verify` on an **unsigned** artifact (Registry §6.2: actionable message pointing at the artifact's verification endpoint); a `--verify`-bearing verb whose subject has no signature |
 
 Rules: exactly one process exit code per run; `--json` output does not change exit codes (the problem body / verification-result object is printed, code unchanged); exit 2 always comes with actionable stderr (`this artifact is unsigned — verification metadata: <verification endpoint>`); any *unexpected* internal panic exits 1 with a redaction-safe message (§7) and prints the request id if one exists. This table is the C10 normative exit-code contract; Registry §6.2 remains the source for the verify triple (0/1/2 as cited above).
@@ -413,25 +424,32 @@ The notice text is fixed — it is not translatable or localizable — so it sta
 
 ### 6.2 — Publish: two-phase orchestration UX
 
-`wftctl publish` drives the Core-orchestrated flow (Registry §6.1, Core §6.3) and renders its three observable stages. The CLI calls **Core only** (never Gate, never Registry directly — Registry §6.1 step 1: "calls **Core** (never Gate directly — §3.7)"):
+`wftctl publish` drives the Core-orchestrated flow (Registry §6.1, Core §6.3) and renders its observable stages. The CLI calls **Core only** (never Gate, never Registry directly — Registry §6.1 step 1: "calls **Core** (never Gate directly — §3.7)"):
 
 ```
-wftctl publish agent --file agent.yaml --sign --sbom sbom.spdx.json
-  ✓ bundle built          descriptor 4.1 KiB · 3 layers · 12.8 MiB total
-  ✓ validating            shape ok · quota ok · referrals 5/5 resolved
-  ✓ pushed                ghcr.io/acme/weftplane/agent/sre-assistant @ v1.2.0 (staged)
-  ✓ policy                allowed (decision gate-dec-01HB…)
-  ✓ committed             sha256:9f2c… · channel-stable, v1.2.0
-  published sre-assistant 1.2.0 (digest sha256:9f2c…) — verification report follows
+wftctl publish agent --file agent.yaml --sign-key cosign.key --sbom sbom.spdx.json --provenance provenance.json
+  * bundle built descriptor 4194 B, 3 layers, 65536 B total
+  * validating   shape ok, referrals resolved
+  * pushed       ghcr.io/acme-corp/agents/weftplane/agent/sre-assistant:v1.2.0 (staged)
+  * signed       cosign simple-signing envelope (.sig referrer)
+  * pushed       sbom attached as referrer
+  * pushed       provenance attached as referrer
+  * validated    manifest reconciled, session validated
+  * committed    sha256:9f2c…
+published sre-assistant@1.2.0 (digest sha256:9f2c…)
+channel tags: channel-stable
+validation: referrals passed · labels kubernetes
+verification: cosign verified · sbom present · provenance verified · scan: 0 critical, 0 high · verifiedAt 2026-11-17T00:00:00Z
+policy state: wftctl inspect agent/sre-assistant@1.2.0
 ```
 
-Stage mapping (each stage maps to a defined server step — no invented endpoints):
+Stage mapping (each stage maps to a defined server step — no invented endpoints). Implementation status: the CLI implements local strict C3 bundle build, Core-mediated session create (`POST /v1/workspaces/{ws}/publish/sessions`), direct OCI push to the host-ful `pushPlan.repo`, manifest reconciliation through Core (`PUT /v1/publish/sessions/{id}/manifest?workspace=<wsName>`), session cancellation through Core (`DELETE /v1/publish/sessions/{id}?workspace=<wsName>`), and Core's synchronous `POST /v1/workspaces/{ws}/publishes` (201 including `policyPending: true`). After a successful session create, the CLI tracks whether the session was committed and defers a best-effort cancel with a short timeout whenever the command exits without a commit — covering `--dry-run`, push/referrer/manifest/validation failures, and `/publishes` errors. A successful 201 commit never triggers cancel, and a cancel error is ignored so the original failure is never masked. Registry counts publish usage at session create and cancellation does not decrement it; no CLI-side adjustment is possible. Session status reads, when used, go through Core via `GET /v1/publish/sessions/{id}?workspace=<wsName>`; session create requests carry an `Idempotency-Key` and JSON `Content-Type` with the descriptor body sent verbatim, and manifest/cancel/commit requests carry an `Idempotency-Key`. The CLI never calls Registry publish-session routes directly (Registry accepts session writes only from its `core`/`gate` service identities, enforced server-side).
 
-1. **Build (local):** assemble descriptor + layers per C3 (Registry §3.4/§3.5), compute digests, run local pre-checks (descriptor limits §3.4; secret-ish keys §7.3 — refuse early with the report entry rather than a round-trip).
-2. **Session create → `validating`:** Core's publish orchestration (C1 `POST /v1/workspaces/{ws}/publishes`) returns the Registry session + validation report + **push plan** (repo `<backend-ns>/weftplane/<type>/<name>`, tag `v<version>`, limits — Registry §6.1 step 3). `--dry-run` stops here: render the report and exit (exit 0 if `status: passed`-equivalent, 1 with the failure table otherwise).
-3. **Push (direct to backend):** push config → layers → manifest in the C3 push order (Registry §3.4) using time-boxed push credentials obtained via the session (Registry §3.2); the CLI prints byte progress for layers > 1 MiB. Blobs are pushed **directly to the backend** — never through Core or Registry.
-4. **Report manifest → `validated` → policy → committed:** the CLI reports the manifest digest and Core sequences Gate policy (Registry §6.1 steps 6–9). Deny → render `422 policy-denied` with `ruleIds` and the policy report, exit 1 (Core §6.3: "the publisher receives the policy report, not an internal error"). Gate unreachable → per workspace settings either `503 policy-precheck-unavailable` (fail-closed) or a **`policy-pending`** committed state, which the CLI renders as a warning: `committed with policy-pending: deploy and curation are blocked until a Gate publish decision exists (Core §6.3)` — exit 0 (the publish succeeded), warning on stderr.
-5. **Post-publish:** print digest + any channel tags; then render the verification-report summary when the response carries one (Registry §5.1). Asynchronous hooks (cosign/SBOM/scan, Registry §6.1) are *not* awaited — `inspect --verify` is the way to check locally (§6.3).
+1. **Build (local):** assemble descriptor + layers per strict C3 (Registry §3.4/§3.5: name/SemVer, labels, annotations, referral buckets, tool/MCP/skill/prompt fields, layer allowlist/order/caps). Agent bundles require `layers.instructions`; the CLI computes `spec.instructionsDigest` as `sha256:<hex>` over the exact uploaded instructions bytes (`application/vnd.weftplane.agent.instructions.v1+markdown`) and rejects a missing layer or mismatched digest before creating a session. The descriptor JSON is serialized once; those exact bytes are sent in session create and pushed as the OCI config blob whose SHA-256 is the manifest config digest. Local pre-checks also refuse secret-shaped descriptor keys (§7.3).
+2. **Session create → `validating`:** the CLI calls Core `POST /v1/workspaces/{ws}/publish/sessions` with a raw body `{type, name, version, descriptor, channels?}` (Core proxies it without re-marshaling), which returns the Registry session + validation report + **push plan**. `pushPlan.repo` is host-ful (for example `ghcr.io/acme-corp/<ns>/weftplane/<type>/<name>`) and may contain multiple path segments; `pushPlan.versionTag` is `v<version>`. The CLI validates that `pushPlan.repo` is host-ful before pushing. `--dry-run` stops here: render the report and exit (exit 0 if validation passed, 1 with the failure table otherwise); the uncommitted session is cancelled best-effort by the deferred DELETE.
+3. **Push (direct to backend):** push config (the exact descriptor bytes) → layers → manifest in the C3 push order (Registry §3.4), then tag; the CLI prints byte progress for layers > 1 MiB. Blobs are pushed **directly to the backend** — never through Core or Registry. `--sign`/`--sbom`/`--provenance` push referrers before reconciliation.
+4. **Validate → policy → committed:** after push/referrers, the CLI calls Core `PUT /v1/publish/sessions/{id}/manifest?workspace=<wsName>` with `{"manifestDigest":"sha256:..."}` and expects the session to return `state: validated` (session status reads use `GET /v1/publish/sessions/{id}?workspace=<wsName>`). It then calls Core's orchestration `POST /v1/workspaces/{ws}/publishes` with `{type, stagingRef}` — `stagingRef` is `"<sessionId>#<manifestDigest>"` when a manifest digest is available (Core also accepts the plain `<sessionId>`; the digest-qualified form commits reliably) — plus `expectedVersion` when set. Core runs Gate's publish pre-check in parallel, commits through Registry, and synchronously returns `201 PublishResponse` (`sessionId`, `artifactId`, `versionId`, `version`, `digest`, `releaseDigest`, `policyState`, `policyPending`, optional `decisionId`/`verification`/`validation`); it never returns `202` for pending policy. The CLI prints/emits `releaseDigest` (falling back to `digest`, then the local manifest digest) and warns when `policyPending` is true: `warning: policyPending=true — committed while the Gate pre-check was unavailable; deploy and curation are blocked until a publish decision exists` — exit 0 (the publish succeeded). Deny → render `422 policy-denied` with `ruleIds` and the policy report, exit 1 (Core §6.3: "the publisher receives the policy report, not an internal error"). Gate unreachable with fail-closed settings → `503 policy-precheck-unavailable`, exit 1; mapped errors also include 422 validation-failed, 409 conflict, 403 forbidden, and other 503 dependency failures, each with a CLI hint.
+5. **Post-publish:** human output prints the preferred digest, then `channel tags: channel-<name>, …` when channel tags are available (from the response's validation/report/push plan, falling back to the bundle's channels), then concise `validation:` (referrals status/failures, labels) and `verification:` (cosign, SBOM present/absent, provenance, scan counts, verifiedAt) summary lines whenever the response carries that metadata (Registry §5.1). `--output json|yaml` emits the publish result object (`sessionId`, `artifactId`, `versionId`, `version`, `digest`, `releaseDigest`, `policyState`, `policyPending`, `decisionId`, `verification`, `validation`) verbatim without the human summary lines. Asynchronous hooks (cosign/SBOM/scan, Registry §6.1) are *not* awaited — `inspect --verify` is the way to check locally (§6.3).
 
 **409 `version-conflict` handling:** the problem body carries the existing digest (Registry §5.2 error model); the CLI renders:
 
@@ -469,9 +487,9 @@ All three verbs are thin clients over Core C1 (Core §6.4); the CLI renders deci
 - **`deploy`** → `POST /v1/workspaces/{ws}/releases` with the Core §5.3 `DeployRequest` shape: `project`, `artifact {type, name, digest, version?}`, `target {cluster?, replicas}`, `values` (plain data or `secretKeyRef`; the CLI passes the values file through unmodified and Core/CEL reject secret-shaped fields with `422`). Resolution rule: any `@version`/`@channel` selector is resolved → digest **before** the POST (via Core); the confirmation prompt shows `sre-assistant@1.2.0 → sha256:9f2c… (channel stable resolved 2026-11-17T10:00:00Z)`. The digest body field is the only identity sent (umbrella §5.1 rule 1). Deny at Core's pre-check → `422 policy-denied` + `ruleIds` rendered, exit 1; `422 policy-pending` (Core §6.4) rendered with the publish-pending explanation and exit 1; `503 policy-enforcement-absent` (Core §7.9) rendered with the operator-action hint. Success output:
 
 ```
-$ wftctl deploy agent sre-assistant:1.2.0 --cluster dev --namespace ai-agents
+$ wftctl deploy agent sre-assistant:1.2.0 --namespace ai-agents
 resolve  sre-assistant:1.2.0 → sha256:9f2c… (version pin)
-create   release sre-assistant-prod in acme/ai-agents (cluster dev) … accepted
+create   release sre-assistant-prod in acme/ai-agents … accepted
 policy   allowed — decision gate-dec-01HB… (pre-check; admission is authoritative)
 ready in 4.2s — kagent adapter, 1/1 replicas
 release: sre-assistant-prod · digest sha256:9f2c… (full above)
@@ -482,8 +500,8 @@ The `policy` line renders the pre-check decision id when Core returns one and al
 - **`describe <release>`** → `GET …/releases/{ns}/{name}/describe` (Core §5.2): renders the CR spec, `conditions[]` (with `observedGeneration` sanity — a stale generation is flagged `status: stale (observedGeneration 3 < generation 4)`), recent events, the related `AgentDefinition`, and the `agents.weftplane.io/decision-id` annotation when Gate wrote one (C4 §4.0; written post-admission by Gate's controller). `-o json` emits the describe payload verbatim.
 - **`scale`** → `PATCH …/releases/{ns}/{name}` `replicas` (Core §5.2; Operator §6.2: no new release object); `--wait` reuses the deploy poll loop.
 - **`rollback`** — **the CLI keeps no local history**. Rollback resolves the target digest from Core's release timeline (`GET …/releases`, prior revisions per Core §6.4) and issues a **new** `POST /releases` with the previous digest — never an in-place mutation (Operator §6.3). `--to-version`/`--to-digest` select explicitly; `--revision N` selects the Nth prior release revision from the timeline; bare `rollback` targets the immediately previous *ready* revision and prints which one it chose. `--dry-run` prints the would-be new release. Both old and new releases coexist until the caller deletes one (Operator §6.3) — the CLI prints that fact.
-- **`render` (planned):** renders a release file to child manifests plus the deterministic digest-set (§3.2).
-- **`dev apply` (the second REST-only exception, planned):** renders local CR YAML through the same engine as `render` and server-side-applies to the kubeconfig context — for local development only. Every run prints `warning: dev apply bypasses Core — no RBAC, no policy, no audit (REST-only exception); never use against shared clusters`. It is the *only* verb besides `cluster register` that touches a kubeconfig, lives behind the `dev` noun, and is excluded from `wftctl --help` one-liners' first screen.
+- **`render`:** renders a release file to child manifests plus the deterministic digest-set (§3.2) using the local Operator-compatible engine (`kagent` default and `custom-agent` adapters). Inputs may include the AgentRelease, its AgentDefinition, SubAgent/AgentSkill/AgentPrompt/MCPArtifact objects, and ConfigMaps; `--values-file` overlays `spec.values`; `--output-dir DIR` writes one YAML manifest per child plus a digest-set file, `--stdout` emits the multi-document stream, and JSON/YAML machine output carries the result without embedded objects. `render` and `dev apply` are pure local and do not load CLI config, credentials, or a Core client, so malformed config cannot block them.
+- **`dev apply`:** renders local CR YAML through the same engine as `render` and server-side-applies the children with `kubectl apply --server-side --field-manager=weftplane-operator --force-conflicts` (optional `--kubeconfig`/`--kube-context`) — for local development only. Every run prints `warning: dev apply bypasses Core — no RBAC, no policy, no audit (REST-only exception); never use against shared clusters`. It is one of the kubeconfig-touching exception paths, lives behind the hidden `dev` noun, and is excluded from `wftctl --help` one-liners' first screen.
 
 ### 6.5 — `logs --follow`
 
@@ -495,19 +513,20 @@ Per Core §5.7, the CLI is the **SSE-over-HTTP/2** consumer:
 4. **`--tail N`:** best-effort within Core's resume buffer — the CLI connects, reads the buffer replay, prints the last N lines, then (with `--follow`) continues live; if the buffer holds fewer than N lines it prints all available plus the gap warning. Deeper tailing requires server-side support; CLI-side behavior is fixed as best-effort-with-notice.
 5. Without `--follow`: print available lines and exit 0. Log requests are audited server-side — nothing for the CLI to do, but `--verbose` surfaces the request id so users can correlate with `wftctl audit`.
 
-### 6.6 — Fleet and cluster lifecycle (planned)
+### 6.6 — Fleet and cluster lifecycle
 
-The `fleet` and `clusters` verb groups are specified here and are **not yet part of the v1.0.0 binary** (§5.2).
+The `clusters` and `agent` groups shipped in v1.0.3; `fleet` ships on current `main` against Core's C1 routes: `GET /v1/workspaces/{workspace}/fleets`, `GET /v1/workspaces/{workspace}/fleets/{name}`, and `POST /v1/workspaces/{workspace}/fleets/{name}:abort`.
 
-- **`cluster register`** (the first REST-only exception): the operator runs `wftctl cluster register --name prod-west --kubeconfig ~/.kube/config` after `POST /v1/clusters` returned the **one-time** bootstrap token (Core §6.6: token shown once, hashed server-side). The CLI writes it into the target cluster as a Secret — default name `weftplane-bootstrap` (key `token`), `--secret-name` override — in the agent's install namespace, with `0600`-equivalent Secret handling and **never echoing the token** (prefix only). It prints the reminder that the agent chart reads this Secret and verifies the Core endpoint against the pinned platform CA before presenting the token (Fleet §5.2). The Secret name must agree with the agent chart's `clusterName (or read from the bootstrap Secret)` value (agreed in the Fleet design). `cluster register` needs only: the token (from Core, platform-admin-authenticated), the kubeconfig, and the namespace — it never needs platform credentials *in* the target cluster beyond writing that one Secret.
-- **`cluster list|delete|rotate-token`**: map 1:1 to Core §5.2 (`GET/DELETE /v1/clusters…`; `POST /v1/clusters/{name}:rotate-token` — the replacement one-time token is displayed once, then the CLI re-offers to run `cluster register` to deliver it). `delete` confirms with the revocation consequence: `revokes the agent cert + all bootstrap tokens within 60 s`.
-- **`fleet status`/`fleet abort`:** abort is **Core-mediated** — `wftctl fleet abort <name>` calls Core, which patches the `AgentFleet` annotation `agents.weftplane.io/fleet-abort` (Fleet: "Core patches the AgentFleet annotation — Core drives the Fleet flow"). The CLI **never patches Fleet CRs from the GitOps side** — that would bypass Core authz/audit and violates the REST-only rule. `--rollback` adds the revert-revision request; the CLI renders the pre-flight denial if the revert revision is denied (same rule as any revision). Output contract: per-cluster table (cluster, revision, wave, condition, ack age) sourced from `fleet status`; abort prints the cancel/revert plan and requires `--yes`. The **exact C1 endpoint shape** (`/v1/fleets/{name}:abort` or equivalent) is owned by Core/Fleet; the C10 verbs and output contract above are fixed.
+- **`cluster register`** (a kubeconfig-touching exception): the operator runs `wftctl cluster register --name prod-west --kubeconfig ~/.kube/config` after `POST /v1/clusters` returned the **one-time** bootstrap token (Core §6.6: token shown once, hashed server-side). Registration is quota-scoped by the resolved workspace — global `--workspace`, `WEFTPLANE_WORKSPACE`, or the context default — which the CLI sends as `POST /v1/clusters?workspace=<url-escaped name>` when non-empty (the query is omitted when no workspace is resolved, preserving single-workspace behavior) so Core scopes `maxClusters`. If Core returns `400 validation-failed` for missing workspace scope on a multi-workspace server, the canonical problem is rendered and stderr adds `suggestion: workspace scope is required for cluster registration — pass --workspace <name> (or set WEFTPLANE_WORKSPACE)`. The CLI stages the token as a Secret — default name `weftplane-bootstrap` (key `token`), `--secret-name` override — in the agent's install namespace via `kubectl` stdin, copies the pinned platform CA into a ConfigMap, computes the apiserver/hub CIDRs and default StorageClass when omitted, and prints the helm plan. `--install` runs `helm upgrade --install` (forwarding `--kubeconfig` and `--platform-kubeconfig`); `--print` writes nothing. The token is **never echoed** (prefix only). The Secret name must agree with the agent chart's `clusterName (or read from the bootstrap Secret)` value (agreed in the Fleet design).
+- **`cluster list|delete|rotate-token` and identity mappings:** map 1:1 to Core §5.2 (`GET/DELETE /v1/clusters…`; `POST /v1/clusters/{name}:rotate-token`). `rotate-token NAME --namespace NS` stages the replacement one-time token into the cluster Secret via `kubectl` stdin (never printed) so the agent picks it up. `delete NAME --yes` confirms with the revocation consequence: `revokes the agent cert + all bootstrap tokens within 60 s`. `map-identity` validates the platform user UUID, while `identities` and `unmap-identity` list/remove per-cluster mappings.
+- **`agent install|status`:** `agent install --cluster NAME` registers the cluster when needed (idempotent; rotates the token on an existing registration) using the same workspace-scoped `POST /v1/clusters?workspace=<name>` behavior and `400 validation-failed` suggestion as `cluster register`, stages bootstrap material, and runs the agent chart; `--wait` polls until connected. `agent status --cluster NAME` reports the Core cluster/agent state.
+- **`fleet status` / `fleet abort`:** both are **Core-mediated**. `fleet status` with no name calls `GET /v1/workspaces/{workspace}/fleets` and renders Core's `{items, nextCursor, totalEstimate}` envelope as `NAME, NAMESPACE, RELEASE, GENERATION, OBSERVED, PLACED, ROLLOUT`, followed by a human footer `total: <totalEstimate> · next cursor: <cursor|none>`. The CLI renders only the page Core returns; it does not accept a cursor flag. Core currently returns a null `nextCursor` (single-page list), and the footer exposes both the total and any cursor for forward compatibility. `fleet status <name>` calls `GET .../fleets/{name}` and renders a summary (`namespace`, `release`, `generation`/observed, optional `decision`, `placed`, `rollout`, annotations) plus the per-cluster table `CLUSTER, REVISION, WAVE, CONDITION, ACK AGE`. Core's Fleet view exposes no wave index and no explicit ack timestamp: `WAVE` renders `-` and `ACK AGE` is derived from the latest per-cluster condition transition time. Server-derived Fleet strings — names, namespaces, releases, decisions, placed/rollout/condition strings, annotations, list table cells, and abort prompts — are sanitized centrally (§5.3) so terminal escape sequences cannot be injected from AgentFleet metadata. `fleet abort <name> [--rollback]` calls `POST .../fleets/{name}:abort` with strict JSON `{"rollback":bool}` and an `Idempotency-Key`; Core patches the `AgentFleet` annotation `agents.weftplane.io/fleet-abort` and records audit `fleet.abort`. The CLI **never patches Fleet CRs from the GitOps side** — that would bypass Core authz/audit and violates the REST-only rule. Abort prints the cancel/revert plan before asking for confirmation (`--yes` skips; machine output requires `--yes`), then prints the updated Fleet (or emits the Fleet object in `--output json|yaml`). 404 (not found / not owned), 409 (conflict), and 503 (Kubernetes unavailable) problem responses render canonically with exit 1; `--rollback` sends the revert request and the server's denial/refusal is rendered verbatim.
 
 ### 6.7 — Audit, approvals, dashboard
 
-- **`audit`** reads **Core's** `/v1/audit` (C1) — *not* Lens (Lens §7.6: "wftctl audit reads Core's audit API… never Lens"). Renders the hash-chained rows as a table (time, actor, action, resource, outcome, decision-id, request-id); a `--verify` chain check against `GET /v1/audit/verify` (PA/AU roles — pass/fail + anchored head, `io.weftplane.audit.verification_failed` on failure) is recorded, not shipped at v1.0.1. Gate decision *reads* ride the same C1 audit surface.
+- **`audit`** reads **Core's** `/v1/audit` (C1) — *not* Lens (Lens §7.6: "wftctl audit reads Core's audit API… never Lens"). Renders the hash-chained rows as a table (time, actor, action, resource, outcome, decision-id, request-id). `audit --verify` and `audit verify` call `GET /v1/audit/verify` (PA/AU roles) and render pass/fail plus the verified/anchor state (`RESULT, VERIFIED ROWS, INTERRUPTED, ANCHORED, MODE, HEAD ID, HEAD HASH, LAST ANCHORED`), with `broken-at`, `error`, and run start/finish diagnostics appended when present; `-o json|yaml` carries the full Core schema (`valid`, `verifiedRows`, `interruptedPending`, `anchored`, nullable `headId`/`headHash`/`lastAnchoredAt`/`brokenAt`, `mode`, `error`, `startedAt`, `finishedAt`). An invalid chain exits 1 with `io.weftplane.audit.verification_failed`. Gate decision *reads* ride the same C1 audit surface.
 - **`approvals list|decide`** (Gate design §5.6: approver UX traverses Core's C6 proxy; Gate never accepts end-user REST): `list --status pending` renders the approval inbox (decision, requested changes digest, requester, expiry countdown); `decide <approval-id> --approve|--deny [--reason NOTE]` POSTs via Core. **Self-approval is server-enforced** ("the change author cannot satisfy their own approval") — the CLI renders the resulting deny with its reason verbatim and exit 1; it does not pre-filter (client-side filtering would mislead about what the server will accept). Approvals expire — expired decisions render from the list with their expiry.
-- **`dashboard`** (Lens §"CLI views boundary"): **terminal mode** (default) renders cost/usage tables from the Core-proxied Lens endpoints (C9 §5.5 proxy routes — Core-owned; the CLI consumes the C1 proxy shapes): token spend by project/release/day/model, error rates, deploy-event timeline. **Link mode** (recorded, not shipped at v1.0.1 — no `--link` flag): would request a short-lived, workspace-scoped deep link and print it (opening the browser when on a TTY). The CLI would treat the link token as **opaque**: no parsing, no storage, no logging (prefix only in `-vv`); format/lifetime are owned by the Console design. **No telemetry data flows through the CLI in link mode**.
+- **`dashboard`** (Lens §"CLI views boundary"): **terminal mode** (default) renders cost/usage tables from the Core-proxied Lens endpoints (C9 §5.5 proxy routes — Core-owned; the CLI consumes the C1 proxy shapes): token spend by project/release/day/model, error rates, deploy-event timeline. **Link mode** (`dashboard --link --view <view>`, or a single positional view) calls Core `POST /v1/workspaces/{workspace}/dashboard/links` with `{"view":"<view>"}`; Core accepts only the allowlisted views `/lens/traces`, `/lens/usage`, `/lens/cost`, `/lens/reconciliation`, and `/lens/deploy-events` and returns `201 {token, expiresAt, workspace, view, url?}`. The CLI does not prevalidate the view (Core's 400 is canonical), prints `WORKSPACE, VIEW, EXPIRES, URL, TOKEN` (or the response object in `--output json|yaml`, with `URL` rendered `-` in tables when Core omits it), and best-effort opens `url` in the browser only for a TTY table run. The token is treated as **opaque**: no parsing, no storage, no logging (prefix-only in `-vv`, covering both JWT-shaped and arbitrary opaque link tokens in JSON fields and `slt=` query values); format/lifetime are owned by the Console design. 400/401/403/503 problem responses render canonically with exit 1. **No telemetry data flows through the CLI in link mode**.
 
 ### 6.8 — Standalone and air-gapped operation
 
@@ -516,12 +535,12 @@ Registry §3.7 fixes the access model: **`wftctl` reaches C2 read paths via Core
 | Works with no Core | Mechanism |
 |---|---|
 | `pull` | Direct to the OCI backend **by digest** (selector must be a digest, or resolvable only if the user supplies it — no catalog without Core); credentials from the ambient OCI chain (`~/.docker/config.json`, env); `--output-dir` |
-| `inspect --verify` (on a local ref) | `inspect --verify --offline` verifies a digest/path against `--key` or bundled roots **with zero network** (bundle path carries its own inclusion proof; Registry §7.1 path 4) |
-| `render` (planned) | Pure local (C4 schemas compiled in; digest-set determinism) |
-| `dev apply` (planned) | kubeconfig (local development only) |
+| `inspect --verify` (on a local ref) | `inspect --verify --offline` verifies a digest/path against `--key` **with zero network** (bundle path carries its own inclusion proof; Registry §7.1 path 4); `--offline`, `--roots`, and `--identity` require `--key` — without `--key` the metadata verdict path applies |
+| `render` | Pure local (C4 schemas compiled in; digest-set determinism) |
+| `dev apply` | kubeconfig (local development only; hidden `dev` noun) |
 | `version`, `completion`, `config`, `update check` (disabled in air-gap) | Local |
 
-Everything else (login, search, publish, deploy, logs, audit, approvals, fleet, clusters, api-tokens) requires a Core context; without one they exit 1 with `no context configured — run wftctl login or set WEFTPLANE_SERVER` (never a hang). **Air-gapped checklist** the CLI honors: bundled roots (§4.3) or `--key`; `update-url: ""`; no telemetry or phone-home anywhere; `publish --sign --sign-key` + `--sbom` work fully offline against a mirrored backend; `X-Weftplane-Degraded` handled (§3.3). The golden suite includes an offline-verify fixture set (§8).
+Everything else (login, search, publish, deploy, logs, audit, approvals, dashboard --link, fleet, clusters, agent, iam, api-tokens) requires a Core context; without one they exit 1 with `no context configured — run wftctl login or set WEFTPLANE_SERVER` (never a hang). **Air-gapped checklist** the CLI honors: bundled roots (§4.3) or `--key`; `update-url: ""`; no telemetry or phone-home anywhere; `publish --sign --sign-key` + `--sbom` work fully offline against a mirrored backend; `X-Weftplane-Degraded` handled (§3.3). The golden suite includes an offline-verify fixture set (§8).
 
 ## 7. Security considerations
 
@@ -538,11 +557,11 @@ The CLI is untrusted-adjacent: it holds the user's *own* credentials and operate
 | TLS downgrade / MITM | Corporate proxies, misconfig | TLS always on; `--insecure` requires `--insecure-ok-i-know`, prints a persistent warning, and refuses on verbs that send credentials unless re-confirmed (§4.1); cert-pinned CA verification is the *agent's* job, but the CLI reports server cert errors verbatim |
 | Malicious artifact content | Bundle layers, tar paths, descriptor | The CLI treats artifact content as data: skill-asset tars are extracted with the Registry §7.3 traversal validator before any local use; descriptors are parsed strictly (unknown fields rejected); `inspect`/`verify` never execute anything from a bundle |
 | Tampered local cache | `~/.weftplane/cache` poisoning | Cache is content-addressed by digest; fetched bytes are digest-verified before caching (mirroring the Operator's cache discipline); cache misses fall back to re-fetch |
-| Malicious update feed | Compromised release channel | `update check` is read-only and user-initiated (§5.7); it never executes or downloads a binary; it points at the GitHub releases page; release artifacts are checksummed (§9 — cosign signatures are Phase 6 hardening, not shipped at v1.0.1) |
-| Prompt injection via artifact metadata | README/description rendering | Artifact metadata renders as **plain text** (tables), never markdown/HTML; no terminal escape sequences pass through from server data (ANSI-stripped on render); URLs in output are printed, not auto-opened, except the user-initiated `verification_uri`/dashboard link |
+| Malicious update feed | Compromised release channel | `update check` is read-only and user-initiated (§5.7); it never executes or downloads a binary; it points at the GitHub releases page; release artifacts are checksummed and cosign-keyless signatures plus SBOMs are configured in §9 |
+| Prompt injection via artifact metadata | README/description rendering | Artifact metadata renders as **plain text** (tables), never markdown/HTML; no terminal escape sequences pass through from server data — human renderers strip ANSI CSI/OSC/DCS/SOS/PM/APC sequences and C0/C1 controls (including UTF-8 C1) via centralized `output.Sanitize` (§5.3), including Fleet detail/annotations and publish/validation summaries; URLs in output are printed, not auto-opened, except the user-initiated `verification_uri`/dashboard link |
 | Secrets in values files | `deploy --values-file` | The CLI does not validate or transform values (Core/Gate own secret-values enforcement); it warns once when a values file key matches the published secret-shape predicate (Operator §4.1 constants) — best-effort defense-in-depth, never a blocker |
 
-**Redaction is centralized:** one scrubber (store layer §3.1) covers logs, output, and error paths; it is unit-tested with a fuzz corpus of token shapes (`wfp_…`, `wfp_srt_…`, JWTs, `Authorization:` headers). The single exception is an explicit **reveal-once writer**: `api-tokens create|rotate` display the new `wfp_` token exactly once in the interactive terminal — never in `--output json`, logs, or files; thereafter prefix-only, mirroring `cluster rotate-token`'s displayed-once wording (§6.6). The scrubber exempts that single write and keeps its default everywhere else — redact token-shaped strings on all output paths; a golden test asserts the token appears once and is scrubbed everywhere else. **No shell-outs to `cosign`/`oras`**: verification and OCI are Go libraries — a PATH-planted `cosign` cannot hijack verification (an untrusted-download defense; also makes Windows behavior deterministic).
+**Redaction is centralized:** one scrubber (store layer §3.1) covers logs, output, and error paths; it is unit-tested with a fuzz corpus of token shapes (`wfp_…`, `wfp_srt_…`, JWTs, `Authorization:` headers, and opaque link tokens in JSON `"token"` fields or `slt=` query values). The single exception is an explicit **reveal-once writer**: `api-tokens create|rotate` display the new `wfp_` token exactly once in the interactive terminal — never in `--output json`, logs, or files; thereafter prefix-only, mirroring `cluster rotate-token`'s never-echoed staging (§6.6). The scrubber exempts that single write and keeps its default everywhere else — redact token-shaped strings on all output paths; a golden test asserts the token appears once and is scrubbed everywhere else. **No shell-outs to `cosign`/`oras`**: verification and OCI are Go libraries — a PATH-planted `cosign` cannot hijack verification (an untrusted-download defense; also makes Windows behavior deterministic).
 
 The device-flow hardening behaviors are all specified — and implemented — here (§6.1). Anything IdP-side beyond `expires_in` (e.g., IdP-side code replay windows) remains the IdP's contract with Core (Core §7.1/§7.2), not the CLI's.
 
@@ -582,7 +601,7 @@ tests/
 
 ## 9. Deployment and operations
 
-- **Build/release:** Go 1.25+; GoReleaser — multi-platform archives (linux/macOS/windows × amd64/arm64) with a **SHA-256 `checksums.txt`** published per release and reproducible ldflags (`-X` version/commit). Archives include the **`weftplane` alias script** (a 3-line `exec wftctl "$@"` shim, `#!/bin/sh`, for Unix; `weftplane.cmd` for Windows) so `weftplane` and `wftctl` are interchangeable on PATH. Cosign-keyless signatures, SPDX 2.3 SBOM attestations, and Homebrew/Scoop publishing are Phase 6 hardening — planned, not shipped at v1.0.1. Sketch (normative targets, not a copy-paste config; matches the shipped `.goreleaser.yaml`):
+- **Build/release:** Go 1.27.4 (`go.mod`); GoReleaser v2 — multi-platform archives (linux/macOS/windows × amd64/arm64) with a **SHA-256 `checksums.txt`** published per release and reproducible ldflags (`-X` version/commit). Archives include the **`weftplane` alias script** (a 3-line `exec wftctl "$@"` shim, `#!/bin/sh`, for Unix; `weftplane.cmd` for Windows) so `weftplane` and `wftctl` are interchangeable on PATH. `.github/workflows/release.yml` runs on `v*` tags with pinned action SHAs and `id-token: write` plus `packages: write`: it installs cosign, Syft, QEMU and Buildx, logs in to GHCR, and runs `goreleaser release --clean`. `goreleaser check` validates the config; local snapshots (`goreleaser release --snapshot --clean --skip=publish,sign`, with Syft/QEMU/Buildx available) build archives, SBOMs, package manifests and images without publishing, while keyless cosign signing is exercised only in the GitHub OIDC release workflow. `.github/workflows/ci.yml`'s `release-snapshot` job runs the same non-publishing snapshot on pushes and pull requests. Abridged shipped config:
 
 ```yaml
 # .goreleaser.yaml (abridged; the shipped file is normative)
@@ -597,17 +616,57 @@ builds:
       - -s -w
       - -X github.com/weftplane/weftplane-cli/internal/cli.Version={{.Version}} -X github.com/weftplane/weftplane-cli/internal/cli.Commit={{.FullCommit}}
 archives:
-  - formats: [tar.gz]                 # windows overrides to zip
+  - id: wftctl
+    formats: [tar.gz]                 # windows overrides to zip
     name_template: >-
       wftctl_{{ .Version }}_{{ title .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}
-    files: [weftplane, weftplane.cmd, README.md, LICENSE]   # alias script in every archive
+    files: [weftplane, weftplane.cmd, README.md, LICENSE]
 checksum:
   name_template: checksums.txt        # SHA-256, published per release
-# Phase 6 hardening (deliberately absent at v1.0.1): signs/sboms/brews/scoops
+signs:
+  - id: checksums
+    cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args: [sign-blob, "--bundle=${signature}", "${artifact}", "--yes"]
+    artifacts: checksum
+sboms:
+  - id: archives
+    cmd: syft
+    artifacts: archive
+    documents: ["${artifact}.spdx.json"]
+dockers_v2:
+  - id: wftctl
+    ids: [wftctl]
+    images: [ghcr.io/weftplane/weftplane-cli]
+    tags: ["{{ .Tag }}", latest]
+    dockerfile: Dockerfile
+    platforms: [linux/amd64, linux/arm64]
+    sbom: "true"
+docker_signs:
+  - id: images
+    cmd: cosign
+    artifacts: all
+    args: [sign, "${artifact}@${digest}", "--yes"]
+homebrew_casks:
+  - name: wftctl
+    ids: [wftctl]
+    binaries: [wftctl, weftplane]
+    repository: { owner: weftplane, name: homebrew-tap, branch: main, token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}" }
+    directory: Casks
+    license: Apache-2.0
+    skip_upload: auto
+scoops:
+  - name: wftctl
+    ids: [wftctl]
+    repository: { owner: weftplane, name: scoop-bucket, branch: main, token: "{{ .Env.SCOOP_BUCKET_GITHUB_TOKEN }}" }
+    directory: bucket
+    license: Apache-2.0
+    skip_upload: auto
 ```
-- **Package managers:** none shipped at v1.0.1 — a Homebrew formula (tap `weftplane/homebrew-tap`) and a Scoop manifest are planned for the Phase 6 hardening pass; distribution is the release archives plus `checksums.txt` on the GitHub releases page.
-- **Image:** none — the CLI publishes no container image or chart (per the v1.0.1 release); a containerized `wftctl` for CI pipelines is planned, not shipped at v1.0.1.
-- **CI:** GitHub Actions in `weftplane-cli` (lint → unit → goldens → contract → matrix build); path-filtered triggers; nightly cross-repo contract matrix (§8); release checklist requires: goldens green, C10 contract page regenerated, checksums published, compatibility-matrix entry added to the umbrella repository.
+- **Supply chain:** `checksums.txt` is signed keylessly with cosign (`checksums.txt.sigstore.json`, blob bundle); every archive gets a Syft SPDX 2.3 SBOM (`<archive>.spdx.json`); the multi-arch image is built through buildx with `sbom: "true"` and each image digest is cosign-keyless signed (`docker_signs`).
+- **Image:** `ghcr.io/weftplane/weftplane-cli:{{ .Tag }}` and `:latest` (linux/amd64 + linux/arm64), built from `Dockerfile` on pinned `gcr.io/distroless/static-debian12:nonroot`, entrypoint `/usr/local/bin/wftctl`. The distroless image contains only the `wftctl` binary (no shell, so the `weftplane` shim is archive/package-manager only): `docker run --rm ghcr.io/weftplane/weftplane-cli:v1.0.8 version`.
+- **Package managers:** Homebrew cask tap `weftplane/homebrew-tap` at `Casks/wftctl.rb` (`brew install --cask weftplane/tap/wftctl`; `homebrew_casks` is required because GoReleaser v2.10+ deprecates `brews` formulas and `goreleaser check` rejects them), providing both `wftctl` and `weftplane`; Scoop bucket `weftplane/scoop-bucket` at `bucket/wftctl.json` (`scoop bucket add weftplane https://github.com/weftplane/scoop-bucket`; `scoop install wftctl`). Both use `skip_upload: auto`, so snapshots do not publish. Tagged releases require repository secrets `HOMEBREW_TAP_GITHUB_TOKEN` and `SCOOP_BUCKET_GITHUB_TOKEN` with `contents: write` on those repositories, plus the tap/bucket repositories themselves.
+- **CI:** GitHub Actions in `weftplane-cli` (lint → unit → goldens → contract → matrix build); path-filtered triggers; nightly cross-repo contract matrix (§8); release checklist requires: goldens green, C10 contract page regenerated, checksums, signatures, SBOMs and image published, compatibility-matrix entry added to the umbrella repository.
 - **Support surface:** `wftctl version -o json` is the first diagnostic; `X-Request-Id` quoting is the bug-report convention; the CLI ships no config-migration tooling — config schema changes bump the `config.yaml` `schemaVersion` field with a clear migration note.
 
 ## 10. Risks
@@ -627,7 +686,8 @@ checksum:
 |---|---|---|
 | Compatibility matrix | The CLI embeds its supported Core minor window and prints expectations via `wftctl version` (§5.7); server-side build introspection does not exist yet, so no cross-check is performed | Server build/version introspection in Core's API (e.g., a `/v1/meta` endpoint or a `healthz` extension) would let the CLI warn on mismatch (and enable server-side `--tail` for logs, §6.5) |
 | Multi-issuer login | `login --issuer` targets a specific issuer, but Core's trust of a second issuer is not settled (§6.1) | Define second-issuer trust in Core |
-| `render` engine reuse | The CLI renders locally (planned); whether the Operator shares the same engine as a library is unsettled (§3.2) | Shared library vs vendored copy, decided with the Operator owners |
+| `render` engine reuse | The CLI renders locally in `internal/render` (Operator-compatible canonical JSON hashing and digest-set); whether the Operator shares the same engine as a library is unsettled (§3.2) | Shared library vs vendored copy, decided with the Operator owners |
 | Aggregated workload view | `get deployments` projects each release's `status.children[]` client-side (§6.4); no aggregated C1 endpoint exists | Add an aggregated view only if the Console needs parity |
-| Fleet abort endpoint shape | `fleet abort`/`fleet status` verbs are specified (§6.6); the exact C1 endpoint shape is owned by Core/Fleet | Pin the C1 shape at the Fleet contract freeze |
+| Publish descriptor validation | The CLI mirrors the strict C3 descriptor/layer/digest rules locally and Registry re-validates server-side; Core mediates session create/status/manifest and synchronous `/publishes` (201 including `policyPending`), and push-plan repos are host-ful | Keep the CLI validator synchronized with Registry's C3 spec, or share a schema/generated validator |
+| Fleet wave/ack fidelity | Core's Fleet view exposes no wave index or explicit ack timestamp; the CLI renders `WAVE` as `-` and derives `ACK AGE` from the latest per-cluster condition transition time (§6.6) | Extend Core/Fleet's Fleet view if per-wave indexes or explicit ack timestamps become part of C1 |
 | Log tailing depth | `--tail` is best-effort within Core's resume buffer (§6.5) | Deeper tailing requires server-side support |

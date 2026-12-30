@@ -2,3 +2,4 @@
 error: Version conflict [version-conflict]
   version 1.0.0 of agent/demo is already committed with digest sha256:deadbeef; tags are immutable (S2.6)
   requestId: req-golden-1
+  hint: publish conflict: version tags are immutable or the staging session is not in the required state; bump spec.version or rebuild the session and retry

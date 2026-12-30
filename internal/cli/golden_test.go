@@ -558,6 +558,7 @@ func publishCase(t *testing.T, dir string, extra ...route) *httptest.Server {
 	oci := newOCIStub(t)
 	plan := strings.ReplaceAll(fixture("publish_session_plan.json"), "%OCI%", hostOf(oci.srv.URL))
 	routes := []route{
+		{method: "PUT", prefix: "/v1/publish/sessions/0190cccc-8888-7888-8888-0000000000f1/manifest", status: 200, body: fixture("publish_session_validated.json")},
 		{method: "POST", prefix: "/v1/workspaces/ws-a/publish/sessions", status: 200, body: plan},
 	}
 	routes = append(routes, extra...)
@@ -588,8 +589,7 @@ func TestGoldenPublishOK(t *testing.T) {
 	dir := t.TempDir()
 	bundlePath := writeBundle(t, dir)
 	core := publishCase(t, dir,
-		route{method: "PUT", prefix: "/v1/publish/sessions/ps-1/manifest", status: 200, body: `{"session":{"id":"ps-1","state":"validating"}}`},
-		route{method: "GET", prefix: "/v1/publish/sessions/ps-1", status: 200, body: `{"session":{"id":"ps-1","state":"committed","manifestDigest":""}}`},
+		route{method: "POST", prefix: "/v1/workspaces/ws-a/publishes", status: 201, body: fixture("publish_response.json")},
 	)
 	restore := goldenEnv(t, dir, core.URL)
 	defer restore()
@@ -616,8 +616,7 @@ func TestGoldenPublishSignKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := publishCase(t, dir,
-		route{method: "PUT", prefix: "/v1/publish/sessions/ps-1/manifest", status: 200, body: `{"session":{"id":"ps-1","state":"validating"}}`},
-		route{method: "GET", prefix: "/v1/publish/sessions/ps-1", status: 200, body: `{"session":{"id":"ps-1","state":"committed","manifestDigest":""}}`},
+		route{method: "POST", prefix: "/v1/workspaces/ws-a/publishes", status: 201, body: fixture("publish_response.json")},
 	)
 	restore := goldenEnv(t, dir, core.URL)
 	defer restore()
@@ -629,12 +628,24 @@ func TestGoldenPublishPolicyDenied(t *testing.T) {
 	dir := t.TempDir()
 	bundlePath := writeBundle(t, dir)
 	core := publishCase(t, dir,
-		route{method: "PUT", prefix: "/v1/publish/sessions/ps-1/manifest", status: 422, body: fixture("problem_422_policy_denied.json")},
+		route{method: "POST", prefix: "/v1/workspaces/ws-a/publishes", status: 422, body: fixture("problem_422_policy_denied.json")},
 	)
 	restore := goldenEnv(t, dir, core.URL)
 	defer restore()
 	freezeClock(t)
 	runGolden(t, "publish/policy-denied", []string{"publish", "agent", "--file", bundlePath, "--yes"}, dir)
+}
+
+func TestGoldenPublishPolicyPending(t *testing.T) {
+	dir := t.TempDir()
+	bundlePath := writeBundle(t, dir)
+	core := publishCase(t, dir,
+		route{method: "POST", prefix: "/v1/workspaces/ws-a/publishes", status: 201, body: fixture("publish_response_pending.json")},
+	)
+	restore := goldenEnv(t, dir, core.URL)
+	defer restore()
+	freezeClock(t)
+	runGolden(t, "publish/policy-pending", []string{"publish", "agent", "--file", bundlePath, "--yes"}, dir)
 }
 
 // --- golden cases: meta/config ---

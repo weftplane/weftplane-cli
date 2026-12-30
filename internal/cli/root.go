@@ -95,7 +95,11 @@ func NewRoot() *cobra.Command {
 		newRollbackCmd(),
 		newApprovalsCmd(),
 		newAuditCmd(),
+		newIAMCmd(),
+		newRenderCmd(),
+		newDevCmd(),
 		newDashboardCmd(),
+		newFleetCmd(),
 		newGetCmd(),
 		newDescribeCmd(),
 		newLogsCmd(),
@@ -120,6 +124,9 @@ func resolve() (*Runtime, error) {
 		flags.ContextName, flags.Server, flags.Workspace, flags.Output,
 		os.Getenv("WEFTPLANE_SERVER"), os.Getenv("WEFTPLANE_WORKSPACE"),
 		os.Getenv("WEFTPLANE_CONTEXT"))
+	if err := output.ValidateFormat(s.Output); err != nil {
+		return nil, exitErr(output.ExitError, err)
+	}
 	out := output.Detect(output.Format(s.Output))
 	if flags.NoColor {
 		out.NoColor = true
@@ -177,12 +184,66 @@ func Run(fn func(rt *Runtime) error) error {
 	return nil
 }
 
+func localRuntime() (*Runtime, error) {
+	format := flags.Output
+	if format == "" {
+		format = os.Getenv("WEFTPLANE_OUTPUT")
+	}
+	if format == "" {
+		format = "table"
+	}
+	if err := output.ValidateFormat(format); err != nil {
+		return nil, exitErr(output.ExitError, err)
+	}
+	out := output.Detect(output.Format(format))
+	if flags.NoColor {
+		out.NoColor = true
+	}
+	out.Quiet = flags.Quiet
+	out.Verbose = flags.Verbose
+	out.ErrOut = os.Stderr
+	return &Runtime{Out: out}, nil
+}
+
+// RunLocal executes a pure-local command without loading config, credentials,
+// or a server client; malformed CLI config cannot block local render/apply.
+func RunLocal(fn func(rt *Runtime) error) error {
+	rt, err := localRuntime()
+	if err != nil {
+		return mapExit(err)
+	}
+	if err := fn(rt); err != nil {
+		return mapExit(err)
+	}
+	return nil
+}
+
 func mapExit(err error) error {
 	var ec *ExitCoder
 	if errors.As(err, &ec) {
 		return ec
 	}
 	return exitErr(output.ExitError, err)
+}
+
+// ExitStatus maps an Execute error to the process exit code and the single
+// main-style stderr line; commands that already rendered a problem return "".
+func ExitStatus(err error) (int, string) {
+	if err == nil {
+		return output.ExitOK, ""
+	}
+	code := output.ExitError
+	msg := err.Error()
+	var ec *ExitCoder
+	if errors.As(err, &ec) {
+		code = ec.Code
+		if ec.Err != nil {
+			msg = ec.Err.Error()
+		} else {
+			msg = ""
+		}
+	}
+	return code, msg
 }
 
 // PrintProblem renders a failed call per §5.3 and returns the mapped exit.
@@ -194,7 +255,7 @@ func PrintProblem(rt *Runtime, err error) error {
 	if perr := output.RenderProblem(rt.Out, ce.Problem); perr != nil {
 		return perr
 	}
-	return exitErr(output.ExitError, err)
+	return exitErr(output.ExitError, nil)
 }
 
 // requireServer guards verbs that need a Core context (§6.8): without one

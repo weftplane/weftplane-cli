@@ -277,13 +277,13 @@ func runInspect(rt *Runtime, ref *Ref, o inspectOpts) error {
 	case status == "" || status == "unsigned":
 		// Exit 2 with the actionable pointer at the metadata endpoint (§5.4);
 		// exit 2 is never used for anything else.
-		fmt.Fprintf(rt.Out.ErrOut, "this artifact is unsigned — verification metadata: %s/versions/%s/verification\n", ref.ArtifactID(), target.Version)
+		fmt.Fprintf(rt.Out.ErrOut, "this artifact is unsigned — verification metadata: %s/versions/%s/verification\n", output.Sanitize(ref.ArtifactID()), output.Sanitize(target.Version))
 		return exitErr(output.ExitUnsigned, nil)
 	case status == "verified":
-		fmt.Fprintf(rt.Out.ErrOut, "verified (cosign metadata %s)\n", meta.VerifiedAt)
+		fmt.Fprintf(rt.Out.ErrOut, "verified (cosign metadata %s)\n", output.Sanitize(meta.VerifiedAt))
 		return nil
 	default: // untrusted | error — a failed verification, exit 1
-		fmt.Fprintf(rt.Out.ErrOut, "verification failed (cosign status %s)\n", status)
+		fmt.Fprintf(rt.Out.ErrOut, "verification failed (cosign status %s)\n", output.Sanitize(status))
 		return exitErr(output.ExitError, nil)
 	}
 }
@@ -323,6 +323,16 @@ func pickVersion(vs []coreclient.VersionDTO, ref *Ref) *coreclient.VersionDTO {
 	return nil
 }
 
+func unsignedReferrerLine(tag, repo string) string {
+	return fmt.Sprintf("this artifact is unsigned — no %s referrer in %s\n", output.Sanitize(tag), output.Sanitize(repo))
+}
+
+func writeVerifyLines(w io.Writer, lines []string) {
+	for _, line := range lines {
+		fmt.Fprintln(w, output.Sanitize(line))
+	}
+}
+
 // verifyReferrerBundle runs the §7.1 path-4 leg: fetch the .sig referrer
 // bundle from the backend repo (pull credentials mint the repo; the bundle
 // blob digest is verified on read) and verify it offline against the
@@ -342,7 +352,7 @@ func verifyReferrerBundle(rt *Runtime, ref *Ref, target *coreclient.VersionDTO, 
 	bundle, err := oci.FetchReferrerBundle(ctx, cred.Repo, tag, &oci.Auth{Username: cred.Username, Secret: cred.Secret})
 	if err != nil {
 		if errors.Is(err, oci.ErrReferrerMissing) {
-			fmt.Fprintf(rt.Out.ErrOut, "this artifact is unsigned — no %s referrer in %s\n", tag, cred.Repo)
+			fmt.Fprint(rt.Out.ErrOut, unsignedReferrerLine(tag, cred.Repo))
 			return exitErr(output.ExitUnsigned, nil)
 		}
 		return exitErr(output.ExitError, err)
@@ -359,9 +369,7 @@ func verifyReferrerBundle(rt *Runtime, ref *Ref, target *coreclient.VersionDTO, 
 	if err != nil {
 		return err
 	}
-	for _, line := range res.Lines {
-		fmt.Fprintln(rt.Out.ErrOut, line)
-	}
+	writeVerifyLines(rt.Out.ErrOut, res.Lines)
 	switch res.Outcome {
 	case verify.Verified:
 		return nil
@@ -405,7 +413,7 @@ func showSBOMFor(rt *Runtime, ref *Ref, artifactID, version, from string) error 
 		return err
 	}
 	if sbom == nil {
-		fmt.Fprintf(rt.Out.ErrOut, "sbom: not present for %s@%s\n", ref.ArtifactID(), version)
+		fmt.Fprintf(rt.Out.ErrOut, "sbom: not present for %s@%s\n", output.Sanitize(ref.ArtifactID()), output.Sanitize(version))
 		return nil
 	}
 	if from == "" {
@@ -418,7 +426,7 @@ func showSBOMFor(rt *Runtime, ref *Ref, artifactID, version, from string) error 
 		return err
 	}
 	if prev == nil {
-		fmt.Fprintf(rt.Out.ErrOut, "sbom: not present for %s@%s\n", ref.ArtifactID(), from)
+		fmt.Fprintf(rt.Out.ErrOut, "sbom: not present for %s@%s\n", output.Sanitize(ref.ArtifactID()), output.Sanitize(from))
 		return nil
 	}
 	if rt.Out.Machine() {
@@ -511,7 +519,7 @@ func newPullCmd() *cobra.Command {
 				}
 				_ = DegradedCheck(rt, raw)
 				// The resolved digest is printed next to the input (§5.1).
-				fmt.Fprintf(rt.Out.ErrOut, "resolved %s -> %s (repo %s)\n", ref, resolved.Digest, resolved.Repo)
+				fmt.Fprintf(rt.Out.ErrOut, "resolved %s -> %s (repo %s)\n", output.Sanitize(ref.String()), output.Sanitize(resolved.Digest), output.Sanitize(resolved.Repo))
 				if resolved.PolicyState == "pending" {
 					fmt.Fprintln(rt.Out.ErrOut, "warning: policy_state=pending — committed while the Gate pre-check was unavailable; deploy and curation are blocked until a publish decision exists")
 				}
@@ -528,7 +536,7 @@ func newPullCmd() *cobra.Command {
 				if err := oci.PullToFiles(ctx, resolved.Repo, resolved.Digest, &oci.Auth{Username: cred.Username, Secret: cred.Secret}, dir); err != nil {
 					return exitErr(output.ExitError, err)
 				}
-				fmt.Fprintf(rt.Out.ErrOut, "pulled to %s (digest %s)\n", dir, resolved.Digest)
+				fmt.Fprintf(rt.Out.ErrOut, "pulled to %s (digest %s)\n", output.Sanitize(dir), output.Sanitize(resolved.Digest))
 				return nil
 			})
 		},
@@ -595,9 +603,9 @@ type publishOpts struct {
 	yes        bool
 }
 
-// runPublish implements the §6.2 flow: build → session create (+ push plan) →
-// direct OCI push (config → layers → manifest LAST) → manifest report → poll
-// (Core sequences Gate policy → commit).
+// runPublish implements the §6.2 flow: build → Core session create (+ push
+// plan) → direct OCI push (config → layers → manifest LAST) → Core manifest
+// report → Core /publishes (Gate pre-check → Registry commit, synchronous 201).
 func runPublish(rt *Runtime, o publishOpts) error {
 	ctx := context.Background()
 	ws := rt.Settings.Workspace
@@ -638,10 +646,22 @@ func runPublish(rt *Runtime, o publishOpts) error {
 		}
 	}
 
-	// Stage 2: session create → validation report + push plan.
+	// Stage 2: session create → validation report + push plan (via Core).
 	resp, err := rt.Client.CreatePublishSession(ctx, ws, b.Type, b.Name, b.Version, b.Descriptor, b.Channels)
 	if err != nil {
-		return PrintProblem(rt, err)
+		return printPublishError(rt, err)
+	}
+	sessionID := resp.Session.ID
+	committed := false
+	if sessionID != "" {
+		defer func() {
+			if committed {
+				return
+			}
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = rt.Client.CancelPublishSession(cancelCtx, ws, sessionID)
+		}()
 	}
 	if resp.Report != nil && len(resp.Report.Referrals) > 0 {
 		var rr output.ReferralReport
@@ -662,12 +682,16 @@ func runPublish(rt *Runtime, o publishOpts) error {
 		return exitErr(output.ExitError, errors.New("publish session returned no push plan"))
 	}
 	pp := resp.PushPlan
+	if _, err := oci.ParseRef(pp.Repo); err != nil {
+		return exitErr(output.ExitError, fmt.Errorf("push plan repo %q: %w", pp.Repo, err))
+	}
 	// Platform-managed backends mint no push credentials (§3.2): the plan
 	// names the repo and the OCI client pushes anonymously.
 	auth := &oci.Auth{}
 
 	// Stage 3: direct push — config blob, layer blobs, manifest LAST (C3
-	// push order; a tag never resolves to a partial artifact), then tag.
+	// push order; a tag never resolves to a partial artifact), then tag. The
+	// config blob is the exact descriptor byte slice sent at session create.
 	if _, err := oci.PushBlob(ctx, pp.Repo, b.ConfigMT, b.Descriptor, auth); err != nil {
 		return exitErr(output.ExitError, fmt.Errorf("push config: %w", err))
 	}
@@ -723,33 +747,220 @@ func runPublish(rt *Runtime, o publishOpts) error {
 		stage(rt, "pushed", a.label+" attached as referrer")
 	}
 
-	// Stage 4: report the manifest (C2 #6); Core sequences policy → commit.
-	if _, err := rt.Client.ReportManifest(ctx, resp.Session.ID, b.ManifestDigest); err != nil {
-		return PrintProblem(rt, err)
-	}
-	final, err := waitForPublishSession(rt, resp.Session.ID)
+	// Stage 4: report the pushed manifest to the Registry session through
+	// Core (workspace-scoped); the response is the validated session.
+	sess, err := rt.Client.ReportManifest(ctx, ws, resp.Session.ID, b.ManifestDigest)
 	if err != nil {
-		return err
+		return printPublishError(rt, err)
 	}
-	switch final.State {
-	case "failed":
-		// The session DTO carries no report; the referral report (if any)
-		// was rendered at create time and the decision lives in the Core
-		// audit log.
-		fmt.Fprintf(rt.Out.ErrOut, "error: publish session %s failed — the decision is recorded in the Core audit log\n", final.ID)
-		return exitErr(output.ExitError, errors.New("publish failed"))
-	case "committed":
-		dgst := final.ManifestDigest
-		if dgst == "" {
-			dgst = b.ManifestDigest
+	if sess.State != "" && sess.State != "validated" {
+		return exitErr(output.ExitError, fmt.Errorf("publish session %s is %q after manifest report (want validated)", resp.Session.ID, sess.State))
+	}
+	stage(rt, "validated", "manifest reconciled, session validated")
+
+	// Stage 5: Core runs Gate's publish pre-check and commits through
+	// Registry synchronously, returning 201 even when policyPending=true.
+	// Core accepts both a bare session ID and <sessionId>#<manifestDigest>;
+	// the digest form pins the exact manifest Core commits.
+	stagingRef := resp.Session.ID
+	if md := firstNonEmpty(sess.ManifestDigest, b.ManifestDigest); md != "" {
+		stagingRef += "#" + md
+	}
+	res, err := rt.Client.PublishArtifact(ctx, ws, b.Type, stagingRef, b.Version)
+	if err != nil {
+		return printPublishError(rt, err)
+	}
+	committed = true
+	dgst := publishDigest(res, b.ManifestDigest)
+	stage(rt, "committed", dgst)
+	if res.PolicyPending || res.PolicyState == "pending" {
+		fmt.Fprintln(rt.Out.ErrOut, "warning: policyPending=true — committed while the Gate pre-check was unavailable; deploy and curation are blocked until a publish decision exists")
+	}
+	if rt.Out.Machine() {
+		out := publishOutput{
+			SessionID:     firstNonEmpty(res.SessionID, resp.Session.ID),
+			ArtifactID:    res.ArtifactID,
+			VersionID:     res.VersionID,
+			Version:       firstNonEmpty(res.Version, b.Version),
+			Digest:        dgst,
+			ReleaseDigest: res.ReleaseDigest,
+			PolicyState:   res.PolicyState,
+			PolicyPending: res.PolicyPending,
+			DecisionID:    res.DecisionID,
+			Verification:  res.Verification,
+			Validation:    res.Validation,
 		}
-		stage(rt, "committed", dgst)
-		fmt.Fprintf(rt.Out.ErrOut, "published %s@%s (digest %s)\n", b.Name, b.Version, dgst)
-		fmt.Fprintln(rt.Out.ErrOut, "policy state: wftctl inspect "+b.Type+"/"+b.Name+"@"+b.Version)
-		return nil
-	default:
-		return exitErr(output.ExitError, fmt.Errorf("publish session ended in state %q", final.State))
+		return output.EmitResult(rt.Out, func(io.Writer) error { return nil }, out)
 	}
+	fmt.Fprintf(rt.Out.ErrOut, "published %s@%s (digest %s)\n", output.Sanitize(b.Name), output.Sanitize(b.Version), output.Sanitize(dgst))
+	validation, _ := decodePublishValidation(res.Validation)
+	if tags := publishChannelTags(validation.Channels, resp, b.Channels); len(tags) > 0 {
+		fmt.Fprintf(rt.Out.ErrOut, "channel tags: %s\n", output.Sanitize(strings.Join(tags, ", ")))
+	}
+	if vsum := summarizePublishValidation(validation); vsum != "" {
+		fmt.Fprintf(rt.Out.ErrOut, "validation: %s\n", output.Sanitize(vsum))
+	}
+	if vsum := summarizePublishVerification(res.Verification); vsum != "" {
+		fmt.Fprintf(rt.Out.ErrOut, "verification: %s\n", output.Sanitize(vsum))
+	}
+	fmt.Fprintln(rt.Out.ErrOut, "policy state: wftctl inspect "+b.Type+"/"+b.Name+"@"+b.Version)
+	return nil
+}
+
+type publishOutput struct {
+	SessionID     string          `json:"sessionId"`
+	ArtifactID    string          `json:"artifactId"`
+	VersionID     string          `json:"versionId"`
+	Version       string          `json:"version"`
+	Digest        string          `json:"digest"`
+	ReleaseDigest string          `json:"releaseDigest,omitempty"`
+	PolicyState   string          `json:"policyState"`
+	PolicyPending bool            `json:"policyPending"`
+	DecisionID    string          `json:"decisionId,omitempty"`
+	Verification  json.RawMessage `json:"verification,omitempty"`
+	Validation    json.RawMessage `json:"validation,omitempty"`
+}
+
+// publishDigest prefers Core's releaseDigest, falling back to digest and then
+// the manifest digest computed locally.
+func publishDigest(res *coreclient.PublishResponse, manifestDigest string) string {
+	return firstNonEmpty(res.ReleaseDigest, res.Digest, manifestDigest)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+type publishValidation struct {
+	Referrals *struct {
+		Status   string `json:"status"`
+		Failures int    `json:"failures"`
+	} `json:"referrals,omitempty"`
+	Labels   []string `json:"labels,omitempty"`
+	Channels []string `json:"channels,omitempty"`
+}
+
+func decodePublishValidation(raw json.RawMessage) (publishValidation, bool) {
+	var v publishValidation
+	if len(raw) == 0 || string(raw) == "null" {
+		return v, false
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return publishValidation{}, false
+	}
+	return v, true
+}
+
+func publishChannelTags(fromValidation []string, resp *coreclient.PublishSessionResp, bundleChannels []string) []string {
+	sources := [][]string{fromValidation}
+	if resp != nil {
+		if resp.Report != nil {
+			sources = append(sources, resp.Report.Channels)
+		}
+		if resp.PushPlan != nil {
+			sources = append(sources, resp.PushPlan.Channels)
+		}
+	}
+	sources = append(sources, bundleChannels)
+	seen := map[string]bool{}
+	var tags []string
+	for _, src := range sources {
+		for _, channel := range src {
+			if channel == "" {
+				continue
+			}
+			tag := "channel-" + channel
+			if seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			tags = append(tags, tag)
+		}
+	}
+	return tags
+}
+
+func summarizePublishValidation(v publishValidation) string {
+	var parts []string
+	if v.Referrals != nil && v.Referrals.Status != "" {
+		part := "referrals " + v.Referrals.Status
+		if v.Referrals.Failures > 0 {
+			part += fmt.Sprintf(" (%d failures)", v.Referrals.Failures)
+		}
+		parts = append(parts, part)
+	}
+	if len(v.Labels) > 0 {
+		parts = append(parts, "labels "+strings.Join(v.Labels, ","))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func summarizePublishVerification(raw json.RawMessage) string {
+	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
+		return ""
+	}
+	var v struct {
+		Status string `json:"status"`
+		Cosign *struct {
+			Status string `json:"status"`
+		} `json:"cosign"`
+		SBOM *struct {
+			Digest string `json:"digest"`
+		} `json:"sbom"`
+		Provenance *struct {
+			Digest string `json:"digest"`
+			Status string `json:"status"`
+		} `json:"provenance"`
+		Scan *struct {
+			Critical *int `json:"critical"`
+			High     *int `json:"high"`
+		} `json:"scan"`
+		VerifiedAt string `json:"verifiedAt"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return ""
+	}
+	var parts []string
+	if v.Cosign != nil && v.Cosign.Status != "" {
+		parts = append(parts, "cosign "+v.Cosign.Status)
+	}
+	if v.SBOM != nil {
+		if v.SBOM.Digest != "" {
+			parts = append(parts, "sbom present")
+		} else {
+			parts = append(parts, "sbom absent")
+		}
+	}
+	if v.Provenance != nil {
+		switch {
+		case v.Provenance.Status != "":
+			parts = append(parts, "provenance "+v.Provenance.Status)
+		case v.Provenance.Digest != "":
+			parts = append(parts, "provenance present")
+		}
+	}
+	if v.Scan != nil && (v.Scan.Critical != nil || v.Scan.High != nil) {
+		critical, high := 0, 0
+		if v.Scan.Critical != nil {
+			critical = *v.Scan.Critical
+		}
+		if v.Scan.High != nil {
+			high = *v.Scan.High
+		}
+		parts = append(parts, fmt.Sprintf("scan: %d critical, %d high", critical, high))
+	}
+	if v.VerifiedAt != "" {
+		parts = append(parts, "verifiedAt "+v.VerifiedAt)
+	}
+	if len(parts) == 0 && v.Status != "" {
+		parts = append(parts, v.Status)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // pushReferrer pushes one content blob plus its referrer manifest under the
@@ -778,28 +989,10 @@ func pushReferrer(rt *Runtime, ctx context.Context, pp *coreclient.PushPlan, aut
 	return nil
 }
 
-func waitForPublishSession(rt *Runtime, id string) (*coreclient.PublishSession, error) {
-	deadline := nowFunc().Add(60 * time.Second)
-	for {
-		s, err := rt.Client.PublishSessionStatus(context.Background(), id)
-		if err != nil {
-			return nil, PrintProblem(rt, err)
-		}
-		switch s.State {
-		case "committed", "failed":
-			return s, nil
-		}
-		if nowFunc().After(deadline) {
-			return nil, exitErr(output.ExitError, fmt.Errorf("timed out waiting for publish session %s", id))
-		}
-		sleepFunc(2 * time.Second)
-	}
-}
-
 // stage prints a §6.2-style progress stage (human output only).
 func stage(rt *Runtime, name, detail string) {
 	if rt.Out.Machine() {
 		return
 	}
-	fmt.Fprintf(rt.Out.ErrOut, "  * %-12s %s\n", name, detail)
+	fmt.Fprintf(rt.Out.ErrOut, "  * %-12s %s\n", output.Sanitize(name), output.Sanitize(detail))
 }

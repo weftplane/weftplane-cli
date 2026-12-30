@@ -135,6 +135,25 @@ never echoes the one-time token. Pass --install to run helm after staging.`,
 	return cmd
 }
 
+// workspaceScopeSuggestion detects Core's 400 validation-failed response for
+// cluster registration when multiple live workspaces exist and no workspace
+// scope was supplied. It returns the stderr suggestion line; the canonical
+// problem is still rendered by PrintProblem.
+func workspaceScopeSuggestion(err error) (string, bool) {
+	var ce *coreclient.Error
+	if !errors.As(err, &ce) || ce.Problem == nil {
+		return "", false
+	}
+	if ce.Problem.Status != http.StatusBadRequest || ce.Problem.Slug() != "validation-failed" {
+		return "", false
+	}
+	detail := strings.ToLower(ce.Problem.Detail)
+	if !strings.Contains(detail, "workspace") || (!strings.Contains(detail, "scope") && !strings.Contains(detail, "?workspace")) {
+		return "", false
+	}
+	return "suggestion: workspace scope is required for cluster registration — pass --workspace <name> (or set WEFTPLANE_WORKSPACE)\n", true
+}
+
 func runClusterRegister(rt *Runtime, name string, o *clusterInstallOpts) error {
 	if err := validateInstallFlags(o); err != nil {
 		return err
@@ -149,8 +168,13 @@ func runClusterRegister(rt *Runtime, name string, o *clusterInstallOpts) error {
 	if _, err := requireCredentials(rt); err != nil {
 		return err
 	}
-	reg, err := rt.Client.CreateCluster(context.Background(), name, labels)
+	reg, err := rt.Client.CreateCluster(context.Background(), name, labels, rt.Settings.Workspace)
 	if err != nil {
+		if msg, ok := workspaceScopeSuggestion(err); ok {
+			perr := PrintProblem(rt, err)
+			fmt.Fprint(os.Stderr, msg)
+			return perr
+		}
 		if statusOf(err) == http.StatusConflict {
 			perr := PrintProblem(rt, err)
 			fmt.Fprintf(os.Stderr, "suggestion: cluster %q already exists — rotate its bootstrap token: wftctl cluster rotate-token %s --namespace %s --secret-name %s\n", name, name, o.Namespace, o.SecretName)
@@ -339,8 +363,13 @@ func runAgentInstall(rt *Runtime, name string, o *clusterInstallOpts, wait bool,
 	if _, err := requireCredentials(rt); err != nil {
 		return err
 	}
-	reg, err := rt.Client.CreateCluster(context.Background(), name, labels)
+	reg, err := rt.Client.CreateCluster(context.Background(), name, labels, rt.Settings.Workspace)
 	if err != nil {
+		if msg, ok := workspaceScopeSuggestion(err); ok {
+			perr := PrintProblem(rt, err)
+			fmt.Fprint(os.Stderr, msg)
+			return perr
+		}
 		if statusOf(err) != http.StatusConflict {
 			return PrintProblem(rt, err)
 		}

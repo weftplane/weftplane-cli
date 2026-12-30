@@ -1,0 +1,16 @@
+abort fleet sample-fleet: cancel pending rollout waves; revert already-shipped clusters to the previous revision (rollback=true)
+aborted fleet sample-fleet (rollback=true)
+fleet: sample-fleet
+namespace: nsa
+release: demo-b
+generation: 2 (observed 2)
+decision: 0190cccc-8888-7888-8888-0000000000d1
+placed: False (RolloutAborted)
+rollout: aborted
+annotations:
+  agents.weftplane.io/fleet-abort: 2:rollback
+  team: platform
+per-cluster:
+CLUSTER    REVISION  WAVE  CONDITION                     ACK AGE
+cluster-a  1         -     Ready=True (AllChecksPassed)  10m
+cluster-b  1         -     Ready=True (AllChecksPassed)  0s
