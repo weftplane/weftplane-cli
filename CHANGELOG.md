@@ -38,7 +38,9 @@
   archive, a multi-arch buildx container image
   (`ghcr.io/weftplane/weftplane-cli:<tag>` and `:latest`) with an SBOM
   attestation, and Homebrew cask (`weftplane/homebrew-tap`) and Scoop
-  (`weftplane/scoop-bucket`) metadata. The release workflow pins action SHAs,
+  (`weftplane/scoop-bucket`) manifests; the manifest uploads run only when
+  `HOMEBREW_TAP_GITHUB_TOKEN` / `SCOOP_BUCKET_GITHUB_TOKEN` are configured
+  (and those repositories exist) — otherwise upload is skipped. The release workflow pins action SHAs,
   requests `id-token: write`/`packages: write`, installs cosign/Syft/QEMU/
   Buildx, and uses `homebrew_casks` because GoReleaser v2.10+ deprecates
   `brews` formulas. CI also runs a non-publishing `release-snapshot` job
