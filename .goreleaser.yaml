@@ -98,7 +98,7 @@ homebrew_casks:
     description: Weftplane command-line interface
     license: Apache-2.0
     # "auto" only skips prereleases; gate on the tap token until the repo exists.
-    skip_upload: '{{ if .Env.HOMEBREW_TAP_GITHUB_TOKEN }}false{{ else }}true{{ end }}'
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}false{{ else }}true{{ end }}'
 
 scoops:
   - name: wftctl
@@ -112,4 +112,4 @@ scoops:
     homepage: https://github.com/weftplane/weftplane-cli
     description: Weftplane command-line interface
     license: Apache-2.0
-    skip_upload: '{{ if .Env.SCOOP_BUCKET_GITHUB_TOKEN }}false{{ else }}true{{ end }}'
+    skip_upload: '{{ if index .Env "SCOOP_BUCKET_GITHUB_TOKEN" }}false{{ else }}true{{ end }}'
