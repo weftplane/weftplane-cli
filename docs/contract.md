@@ -37,7 +37,7 @@ Usage: `wftctl agent install --cluster NAME`
 |---|---|---|---|---|
 | --apiserver-cidr | - | string |  | kube-apiserver CIDR (computed from the control-plane node InternalIP when empty) |
 | --apiserver-port | - | int | 6443 | kube-apiserver port |
-| --chart-version | - | string | 1.0.3 | agent chart version |
+| --chart-version | - | string | 1.0.6 | agent chart version |
 | --cluster | - | string |  | cluster name (required) |
 | --hub-cidr | - | string |  | hub egress CIDR (computed from the platform nodes hosting Core pods when empty) |
 | --hub-endpoint | - | string |  | Core hub endpoint host:port (default weftplane-core.<platform-namespace>.svc:9443) |
@@ -48,7 +48,7 @@ Usage: `wftctl agent install --cluster NAME`
 | --platform-kubeconfig | - | string |  | kubeconfig for the platform cluster (default: same as --kubeconfig); set it for remote hubs |
 | --platform-namespace | - | string | weftplane-system | namespace holding the platform CA Secret |
 | --print | - | bool | false | print the install plan without writing the Secret/ConfigMap or running helm |
-| --rolebinding-namespaces | - | stringSlice | [] | namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.3) |
+| --rolebinding-namespaces | - | stringSlice | [] | namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.6) |
 | --secret-name | - | string | weftplane-bootstrap | bootstrap Secret name |
 | --storage-class | - | string |  | credential PVC StorageClass (computed from the default StorageClass when empty) |
 | --wait | - | bool | false | poll until the cluster reports connected |
@@ -181,7 +181,7 @@ Usage: `wftctl cluster register --name NAME`
 |---|---|---|---|---|
 | --apiserver-cidr | - | string |  | kube-apiserver CIDR (computed from the control-plane node InternalIP when empty) |
 | --apiserver-port | - | int | 6443 | kube-apiserver port |
-| --chart-version | - | string | 1.0.3 | agent chart version |
+| --chart-version | - | string | 1.0.6 | agent chart version |
 | --hub-cidr | - | string |  | hub egress CIDR (computed from the platform nodes hosting Core pods when empty) |
 | --hub-endpoint | - | string |  | Core hub endpoint host:port (default weftplane-core.<platform-namespace>.svc:9443) |
 | --install | - | bool | false | run helm upgrade --install after staging the bootstrap material |
@@ -192,7 +192,7 @@ Usage: `wftctl cluster register --name NAME`
 | --platform-kubeconfig | - | string |  | kubeconfig for the platform cluster (default: same as --kubeconfig); set it for remote hubs |
 | --platform-namespace | - | string | weftplane-system | namespace holding the platform CA Secret |
 | --print | - | bool | false | print the install plan without writing the Secret/ConfigMap or running helm |
-| --rolebinding-namespaces | - | stringSlice | [] | namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.3) |
+| --rolebinding-namespaces | - | stringSlice | [] | namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.6) |
 | --secret-name | - | string | weftplane-bootstrap | bootstrap Secret name |
 | --storage-class | - | string |  | credential PVC StorageClass (computed from the default StorageClass when empty) |
 

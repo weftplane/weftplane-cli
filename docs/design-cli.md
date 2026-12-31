@@ -1,6 +1,6 @@
 # Weftplane CLI — Design
 
-Status: current — **v1.0.8**, including the additions noted below (IAM, local `render`/`dev apply`, `audit --verify`, publish Core/Registry contract alignment, fleet `status`/`abort`, `dashboard --link`, and Phase 6 release hardening). This document owns contract **C10**, the `wftctl` command contract (§5): command tree, auth, output/exit codes, config, key flows, security, testing, release engineering. Sibling component designs (platform, core, registry, operator, gate, fleet, lens) live in their own repositories.
+Status: current — **v1.0.9**, including the additions noted below (IAM, local `render`/`dev apply`, `audit --verify`, publish Core/Registry contract alignment, fleet `status`/`abort`, `dashboard --link`, and Phase 6 release hardening). This document owns contract **C10**, the `wftctl` command contract (§5): command tree, auth, output/exit codes, config, key flows, security, testing, release engineering. Sibling component designs (platform, core, registry, operator, gate, fleet, lens) live in their own repositories.
 
 ---
 
@@ -22,7 +22,7 @@ Positioning rules from the platform design:
 
 | # | Goal |
 |---|---|
-| G-1 | Every platform workflow performable from `wftctl` alone: the verb set specified in §5.2, delivered release by release (v1.0.0 shipped session, catalog, deploy-lifecycle, governance, config, and meta; v1.0.3 added cluster/agent lifecycle; the current `main` adds IAM, local `render`/`dev apply`, `audit --verify`, and publish Core/Registry alignment; fleet `status`/`abort` and `dashboard --link` against Core) |
+| G-1 | Every platform workflow performable from `wftctl` alone: the verb set specified in §5.2, delivered release by release (v1.0.0 shipped session, catalog, deploy-lifecycle, governance, config, and meta; v1.0.3 added cluster/agent lifecycle; v1.0.8 added IAM, local `render`/`dev apply`, `audit --verify`, and publish Core/Registry alignment; fleet `status`/`abort` and `dashboard --link` against Core) |
 | G-2 | Device-flow login hardened; credentials in the OS keyring by default; token material never logged or passed via argv |
 | G-3 | Deterministic output contracts: stable human tables, `--json`/`--yaml`, canonical RFC 9457 problem+json rendering, fixed exit codes (0/1/2) — CI-scriptable and golden-testable |
 | G-4 | `inspect --verify` performs *client-side* cosign verification with bundled roots (air-gapped capable) and SBOM diff vs the previous version; the local check is authoritative for the operator at that moment |
@@ -180,7 +180,7 @@ Non-negotiable conventions: errors are RFC 9457 `application/problem+json` rende
 
 ### 5.2 Command tree (full verb list, by availability)
 
-Verb groups are annotated with availability: **v1.0.0** groups shipped in the baseline release; **v1.0.3** added clusters/agent; **current `main`** marks additions since v1.0.7; **planned** groups are specified here but are not yet part of the binary. "via" names the contract the verb consumes; CLI verbs **only** appear when the producing doc defines the path — nothing here invents endpoints.
+Verb groups are annotated with availability: **v1.0.0** groups shipped in the baseline release; **v1.0.3** added clusters/agent; **v1.0.8** marks additions since v1.0.7; **planned** groups are specified here but are not yet part of the binary. "via" names the contract the verb consumes; CLI verbs **only** appear when the producing doc defines the path — nothing here invents endpoints.
 
 ```
 wftctl
@@ -215,7 +215,7 @@ wftctl
 │  ├─ render --file release.yaml [--values-file F] [--output-dir DIR | --stdout]  # local render + digest-set
 │  │                         #   --puller-image --runtime-image --harness-name --gateway-endpoint
 │  └─ dev apply --file … [--kubeconfig K] [--kube-context C]       #   hidden REST-only exception (§6.4)
-├─ iam — current `main` (workspace/credential administration; via Core C1)
+├─ iam — v1.0.8 (workspace/credential administration; via Core C1)
 │  ├─ workspaces create <name> [--display-name S]   # platform-admin scope
 │  ├─ projects create <name>                        # active workspace (global --workspace)
 │  ├─ bindings grant|list|revoke [<binding-id>] --role R | --custom-role-id ID --subject {user|group|sa}:<id> --scope …
@@ -234,7 +234,7 @@ wftctl
 │  └─ dashboard [--group-by project|release|day|model] [--limit N] [--since T] [--until T] [--cursor C]
 │                            #   + cost|usage|traces|trace <id>|reconciliation subcommands; terminal mode = proxied Lens tables (§6.7)
 │                            #   --link --view VIEW mints a short-lived Console deep link via Core (§6.7)
-├─ fleet — current `main` (via Core C1 /v1/workspaces/{workspace}/fleets; §6.6)
+├─ fleet — v1.0.8 (via Core C1 /v1/workspaces/{workspace}/fleets; §6.6)
 │  ├─ fleet status [name]    #   list summary, or detail with per-cluster revisions, conditions, ack age
 │  └─ fleet abort <name> [--rollback] [--yes]
 ├─ clusters — v1.0.3 (via Core C1 /v1/clusters; §6.6)
@@ -515,11 +515,11 @@ Per Core §5.7, the CLI is the **SSE-over-HTTP/2** consumer:
 
 ### 6.6 — Fleet and cluster lifecycle
 
-The `clusters` and `agent` groups shipped in v1.0.3; `fleet` ships on current `main` against Core's C1 routes: `GET /v1/workspaces/{workspace}/fleets`, `GET /v1/workspaces/{workspace}/fleets/{name}`, and `POST /v1/workspaces/{workspace}/fleets/{name}:abort`.
+The `clusters` and `agent` groups shipped in v1.0.3; `fleet` ships in v1.0.8 against Core's C1 routes: `GET /v1/workspaces/{workspace}/fleets`, `GET /v1/workspaces/{workspace}/fleets/{name}`, and `POST /v1/workspaces/{workspace}/fleets/{name}:abort`.
 
 - **`cluster register`** (a kubeconfig-touching exception): the operator runs `wftctl cluster register --name prod-west --kubeconfig ~/.kube/config` after `POST /v1/clusters` returned the **one-time** bootstrap token (Core §6.6: token shown once, hashed server-side). Registration is quota-scoped by the resolved workspace — global `--workspace`, `WEFTPLANE_WORKSPACE`, or the context default — which the CLI sends as `POST /v1/clusters?workspace=<url-escaped name>` when non-empty (the query is omitted when no workspace is resolved, preserving single-workspace behavior) so Core scopes `maxClusters`. If Core returns `400 validation-failed` for missing workspace scope on a multi-workspace server, the canonical problem is rendered and stderr adds `suggestion: workspace scope is required for cluster registration — pass --workspace <name> (or set WEFTPLANE_WORKSPACE)`. The CLI stages the token as a Secret — default name `weftplane-bootstrap` (key `token`), `--secret-name` override — in the agent's install namespace via `kubectl` stdin, copies the pinned platform CA into a ConfigMap, computes the apiserver/hub CIDRs and default StorageClass when omitted, and prints the helm plan. `--install` runs `helm upgrade --install` (forwarding `--kubeconfig` and `--platform-kubeconfig`); `--print` writes nothing. The token is **never echoed** (prefix only). The Secret name must agree with the agent chart's `clusterName (or read from the bootstrap Secret)` value (agreed in the Fleet design).
 - **`cluster list|delete|rotate-token` and identity mappings:** map 1:1 to Core §5.2 (`GET/DELETE /v1/clusters…`; `POST /v1/clusters/{name}:rotate-token`). `rotate-token NAME --namespace NS` stages the replacement one-time token into the cluster Secret via `kubectl` stdin (never printed) so the agent picks it up. `delete NAME --yes` confirms with the revocation consequence: `revokes the agent cert + all bootstrap tokens within 60 s`. `map-identity` validates the platform user UUID, while `identities` and `unmap-identity` list/remove per-cluster mappings.
-- **`agent install|status`:** `agent install --cluster NAME` registers the cluster when needed (idempotent; rotates the token on an existing registration) using the same workspace-scoped `POST /v1/clusters?workspace=<name>` behavior and `400 validation-failed` suggestion as `cluster register`, stages bootstrap material, and runs the agent chart; `--wait` polls until connected. `agent status --cluster NAME` reports the Core cluster/agent state.
+- **`agent install|status`:** `agent install --cluster NAME` registers the cluster when needed (idempotent; rotates the token on an existing registration) using the same workspace-scoped `POST /v1/clusters?workspace=<name>` behavior and `400 validation-failed` suggestion as `cluster register`, stages bootstrap material, and runs the agent chart; `--wait` polls until connected. `--chart-version` defaults to `1.0.6` (the current Agent chart). `agent status --cluster NAME` reports the Core cluster/agent state.
 - **`fleet status` / `fleet abort`:** both are **Core-mediated**. `fleet status` with no name calls `GET /v1/workspaces/{workspace}/fleets` and renders Core's `{items, nextCursor, totalEstimate}` envelope as `NAME, NAMESPACE, RELEASE, GENERATION, OBSERVED, PLACED, ROLLOUT`, followed by a human footer `total: <totalEstimate> · next cursor: <cursor|none>`. The CLI renders only the page Core returns; it does not accept a cursor flag. Core currently returns a null `nextCursor` (single-page list), and the footer exposes both the total and any cursor for forward compatibility. `fleet status <name>` calls `GET .../fleets/{name}` and renders a summary (`namespace`, `release`, `generation`/observed, optional `decision`, `placed`, `rollout`, annotations) plus the per-cluster table `CLUSTER, REVISION, WAVE, CONDITION, ACK AGE`. Core's Fleet view exposes no wave index and no explicit ack timestamp: `WAVE` renders `-` and `ACK AGE` is derived from the latest per-cluster condition transition time. Server-derived Fleet strings — names, namespaces, releases, decisions, placed/rollout/condition strings, annotations, list table cells, and abort prompts — are sanitized centrally (§5.3) so terminal escape sequences cannot be injected from AgentFleet metadata. `fleet abort <name> [--rollback]` calls `POST .../fleets/{name}:abort` with strict JSON `{"rollback":bool}` and an `Idempotency-Key`; Core patches the `AgentFleet` annotation `agents.weftplane.io/fleet-abort` and records audit `fleet.abort`. The CLI **never patches Fleet CRs from the GitOps side** — that would bypass Core authz/audit and violates the REST-only rule. Abort prints the cancel/revert plan before asking for confirmation (`--yes` skips; machine output requires `--yes`), then prints the updated Fleet (or emits the Fleet object in `--output json|yaml`). 404 (not found / not owned), 409 (conflict), and 503 (Kubernetes unavailable) problem responses render canonically with exit 1; `--rollback` sends the revert request and the server's denial/refusal is rendered verbatim.
 
 ### 6.7 — Audit, approvals, dashboard
@@ -664,7 +664,7 @@ scoops:
     skip_upload: auto
 ```
 - **Supply chain:** `checksums.txt` is signed keylessly with cosign (`checksums.txt.sigstore.json`, blob bundle); every archive gets a Syft SPDX 2.3 SBOM (`<archive>.spdx.json`); the multi-arch image is built through buildx with `sbom: "true"` and each image digest is cosign-keyless signed (`docker_signs`).
-- **Image:** `ghcr.io/weftplane/weftplane-cli:{{ .Tag }}` and `:latest` (linux/amd64 + linux/arm64), built from `Dockerfile` on pinned `gcr.io/distroless/static-debian12:nonroot`, entrypoint `/usr/local/bin/wftctl`. The distroless image contains only the `wftctl` binary (no shell, so the `weftplane` shim is archive/package-manager only): `docker run --rm ghcr.io/weftplane/weftplane-cli:v1.0.8 version`.
+- **Image:** `ghcr.io/weftplane/weftplane-cli:{{ .Tag }}` and `:latest` (linux/amd64 + linux/arm64), built from `Dockerfile` on pinned `gcr.io/distroless/static-debian12:nonroot`, entrypoint `/usr/local/bin/wftctl`. The distroless image contains only the `wftctl` binary (no shell, so the `weftplane` shim is archive/package-manager only): `docker run --rm ghcr.io/weftplane/weftplane-cli:v1.0.9 version`.
 - **Package managers:** Homebrew cask tap `weftplane/homebrew-tap` at `Casks/wftctl.rb` (`brew install --cask weftplane/tap/wftctl`; `homebrew_casks` is required because GoReleaser v2.10+ deprecates `brews` formulas and `goreleaser check` rejects them), providing both `wftctl` and `weftplane`; Scoop bucket `weftplane/scoop-bucket` at `bucket/wftctl.json` (`scoop bucket add weftplane https://github.com/weftplane/scoop-bucket`; `scoop install wftctl`). Both use `skip_upload: auto`, so snapshots do not publish. Tagged releases require repository secrets `HOMEBREW_TAP_GITHUB_TOKEN` and `SCOOP_BUCKET_GITHUB_TOKEN` with `contents: write` on those repositories, plus the tap/bucket repositories themselves.
 - **CI:** GitHub Actions in `weftplane-cli` (lint → unit → goldens → contract → matrix build); path-filtered triggers; nightly cross-repo contract matrix (§8); release checklist requires: goldens green, C10 contract page regenerated, checksums, signatures, SBOMs and image published, compatibility-matrix entry added to the umbrella repository.
 - **Support surface:** `wftctl version -o json` is the first diagnostic; `X-Request-Id` quoting is the bug-report convention; the CLI ships no config-migration tooling — config schema changes bump the `config.yaml` `schemaVersion` field with a clear migration note.

@@ -1,5 +1,26 @@
 # weftplane-cli (wftctl) — changelog
 
+## 1.0.9 (2026-12-31)
+
+Release train: agent chart default advances to 1.0.6 (matches the Agent chart), docs/contract aligned, and the GoReleaser release exception documented.
+
+### Changed
+
+- `cluster register` and `agent install` now default `--chart-version` to
+  `1.0.6` (the current Agent chart), previously `1.0.3`. The empty-value
+  error and `--rolebinding-namespaces` help text name `1.0.6`, and
+  `docs/contract.md` is regenerated accordingly.
+- Documentation: `docs/design-cli.md` availability markers for the IAM,
+  render/dev-apply, fleet, and dashboard-link additions now name v1.0.8
+  instead of current `main`; README and design doc state the `1.0.6` chart
+  default.
+- Release workflow: `weftplane-cli` remains the documented exception to the
+  shared `component-release.yml` reusable workflow in `weftplane/weftplane`;
+  `.github/workflows/release.yml` stays on GoReleaser, which already produces
+  archives, keyless cosign signatures, Syft SPDX 2.3 SBOMs, checksums, the
+  multi-arch GHCR image, and the GitHub release. The workflow header now states
+  this exception.
+
 ## 1.0.8 (2026-12-30)
 
 ### Added

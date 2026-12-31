@@ -2,6 +2,9 @@ name: release
 
 # Publish wftctl release archives, signatures, SBOMs, Homebrew/Scoop metadata,
 # and the multi-arch GHCR image on version tags (design-cli §9).
+# Explicit exception to the shared weftplane/weftplane component-release
+# workflow: GoReleaser owns archives, keyless cosign signatures, Syft SPDX
+# SBOMs, checksums, the GHCR image, and the GitHub release for this repo.
 # Repository secrets required for package-manager publishing:
 # HOMEBREW_TAP_GITHUB_TOKEN (contents:write on weftplane/homebrew-tap) and
 # SCOOP_BUCKET_GITHUB_TOKEN (contents:write on weftplane/scoop-bucket).

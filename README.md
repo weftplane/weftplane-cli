@@ -23,7 +23,7 @@ Docs: [command contract](docs/contract.md) · [design](docs/design-cli.md) ·
 
 ## Status
 
-Current release is **v1.0.8**, including the IAM, local `render`/`dev
+Current release is **v1.0.9**, including the IAM, local `render`/`dev
 apply`, `audit --verify`, publish Core/Registry contract alignment, fleet
 `status`/`abort`, `dashboard --link`, and Phase 6 release hardening described
 in [docs/design-cli.md](docs/design-cli.md). The binary ships:
@@ -61,7 +61,8 @@ in [docs/design-cli.md](docs/design-cli.md). The binary ships:
   `POST /v1/clusters?workspace=<url-escaped name>` so Core scopes cluster
   quota; the query is omitted when no workspace is resolved, and a
   workspace-scope `400 validation-failed` renders canonically plus a stderr
-  suggestion to pass `--workspace <name>`.
+  suggestion to pass `--workspace <name>`. `cluster register` and `agent
+  install` default `--chart-version` to `1.0.6` (the current Agent chart).
 - Fleet: `fleet status [name]` (list summary with `total`/`next cursor`
   footer, or detail with per-cluster revisions, conditions, and ack age),
   `fleet abort <name> [--rollback] [--yes]` — both Core-mediated through
@@ -76,24 +77,24 @@ in [docs/design-cli.md](docs/design-cli.md). The binary ships:
 ## Install
 
 Download a release archive from the
-[v1.0.8 release page](https://github.com/weftplane/weftplane-cli/releases/tag/v1.0.8)
+[v1.0.9 release page](https://github.com/weftplane/weftplane-cli/releases/tag/v1.0.9)
 — `checksums.txt` (SHA-256) plus per-platform archives:
 
 | Archive | Platform |
 |---|---|
-| `wftctl_1.0.8_Darwin_x86_64.tar.gz` | macOS (Intel) |
-| `wftctl_1.0.8_Darwin_arm64.tar.gz` | macOS (Apple silicon) |
-| `wftctl_1.0.8_Linux_x86_64.tar.gz` | Linux (amd64) |
-| `wftctl_1.0.8_Linux_arm64.tar.gz` | Linux (arm64) |
-| `wftctl_1.0.8_Windows_x86_64.zip` | Windows (amd64) |
-| `wftctl_1.0.8_Windows_arm64.zip` | Windows (arm64) |
+| `wftctl_1.0.9_Darwin_x86_64.tar.gz` | macOS (Intel) |
+| `wftctl_1.0.9_Darwin_arm64.tar.gz` | macOS (Apple silicon) |
+| `wftctl_1.0.9_Linux_x86_64.tar.gz` | Linux (amd64) |
+| `wftctl_1.0.9_Linux_arm64.tar.gz` | Linux (arm64) |
+| `wftctl_1.0.9_Windows_x86_64.zip` | Windows (amd64) |
+| `wftctl_1.0.9_Windows_arm64.zip` | Windows (arm64) |
 
 ```sh
 # example: macOS Apple silicon
-curl -LO https://github.com/weftplane/weftplane-cli/releases/download/v1.0.8/wftctl_1.0.8_Darwin_arm64.tar.gz
-curl -LO https://github.com/weftplane/weftplane-cli/releases/download/v1.0.8/checksums.txt
-grep 'wftctl_1.0.8_Darwin_arm64.tar.gz' checksums.txt | shasum -a 256 -c -
-tar xzf wftctl_1.0.8_Darwin_arm64.tar.gz
+curl -LO https://github.com/weftplane/weftplane-cli/releases/download/v1.0.9/wftctl_1.0.9_Darwin_arm64.tar.gz
+curl -LO https://github.com/weftplane/weftplane-cli/releases/download/v1.0.9/checksums.txt
+grep 'wftctl_1.0.9_Darwin_arm64.tar.gz' checksums.txt | shasum -a 256 -c -
+tar xzf wftctl_1.0.9_Darwin_arm64.tar.gz
 sudo mv wftctl /usr/local/bin/
 ```
 
@@ -116,7 +117,7 @@ Tagged releases built by the release pipeline also publish:
   (contains only `wftctl`, not the shell alias script):
 
   ```sh
-  docker run --rm ghcr.io/weftplane/weftplane-cli:v1.0.8 version
+  docker run --rm ghcr.io/weftplane/weftplane-cli:v1.0.9 version
   ```
 
 - Homebrew cask from the `weftplane/homebrew-tap` tap (`Casks/wftctl.rb`;

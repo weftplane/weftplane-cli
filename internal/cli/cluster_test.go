@@ -183,7 +183,7 @@ func TestClusterRegisterStagesSecretAndPrintsHelm(t *testing.T) {
 		"apiserver CIDR:   10.0.0.5/32",
 		"hub CIDR:         10.244.0.0/24",
 		"storage class:    standard",
-		"helm upgrade --install weftplane-agent oci://ghcr.io/weftplane/weftplane-agent --version 1.0.3",
+		"helm upgrade --install weftplane-agent oci://ghcr.io/weftplane/weftplane-agent --version 1.0.6",
 		"--set networkPolicy.apiserverPort=6443",
 		"--set credentials.storageClass=standard",
 	} {

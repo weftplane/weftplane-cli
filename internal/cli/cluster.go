@@ -97,7 +97,7 @@ func addInstallFlags(cmd *cobra.Command, o *clusterInstallOpts, withInstall bool
 	cmd.Flags().StringVar(&o.HubCIDR, "hub-cidr", "", "hub egress CIDR (computed from the platform nodes hosting Core pods when empty)")
 	cmd.Flags().StringVar(&o.StorageClass, "storage-class", "", "credential PVC StorageClass (computed from the default StorageClass when empty)")
 	cmd.Flags().StringVar(&o.ChartVersion, "chart-version", o.ChartVersion, "agent chart version")
-	cmd.Flags().StringSliceVar(&o.RolebindingNamespaces, "rolebinding-namespaces", nil, "namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.3)")
+	cmd.Flags().StringSliceVar(&o.RolebindingNamespaces, "rolebinding-namespaces", nil, "namespaces the agent may write rolebindings in (comma-separated or repeatable); empty = auto-detect wp-* (agent chart 1.0.6)")
 	cmd.Flags().StringArrayVar(&o.Labels, "labels", nil, "cluster label k=v (repeatable)")
 	cmd.Flags().BoolVar(&o.Print, "print", false, "print the install plan without writing the Secret/ConfigMap or running helm")
 	if withInstall {
@@ -109,7 +109,7 @@ func newClusterRegisterCmd() *cobra.Command {
 	var name string
 	o := &clusterInstallOpts{
 		Namespace: "wp-demo", SecretName: "weftplane-bootstrap",
-		PlatformNamespace: "weftplane-system", APIServerPort: 6443, ChartVersion: "1.0.3",
+		PlatformNamespace: "weftplane-system", APIServerPort: 6443, ChartVersion: "1.0.6",
 	}
 	cmd := &cobra.Command{
 		Use:   "register --name NAME",
@@ -301,7 +301,7 @@ func newAgentInstallCmd() *cobra.Command {
 	var waitTimeout time.Duration
 	o := &clusterInstallOpts{
 		Namespace: "wp-demo", SecretName: "weftplane-bootstrap",
-		PlatformNamespace: "weftplane-system", APIServerPort: 6443, ChartVersion: "1.0.3",
+		PlatformNamespace: "weftplane-system", APIServerPort: 6443, ChartVersion: "1.0.6",
 	}
 	cmd := &cobra.Command{
 		Use:   "install --cluster NAME",
@@ -580,7 +580,7 @@ func validateInstallFlags(o *clusterInstallOpts) error {
 		return exitErr(output.ExitError, errors.New("--print and --install are mutually exclusive"))
 	}
 	if strings.TrimSpace(o.ChartVersion) == "" {
-		return exitErr(output.ExitError, errors.New("--chart-version must not be empty (default 1.0.3)"))
+		return exitErr(output.ExitError, errors.New("--chart-version must not be empty (default 1.0.6)"))
 	}
 	for _, ns := range o.RolebindingNamespaces {
 		if strings.TrimSpace(ns) == "" {
